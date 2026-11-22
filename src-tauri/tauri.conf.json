@@ -34,6 +34,8 @@
   },
   "bundle": {
     "active": true,
+    "publisher": "likehao19",
+    "homepage": "https://spacepreview.likh.cn/",
     "resources": {
       "../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md",
       "../public/engines/licenses/": "licenses/",
@@ -41,7 +43,18 @@
     },
     "targets": ["nsis"],
     "shortDescription": "瞬览 — 不必打开，看一眼就好",
-    "icon": ["icons/icon.ico", "icons/icon.png"]
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "windows": {
+      "nsis": {
+        "languages": ["SimpChinese"],
+        "displayLanguageSelector": false,
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "headerImage": "installer/header.bmp",
+        "sidebarImage": "installer/sidebar.bmp"
+      }
+    }
   },
   "plugins": {
     "updater": {

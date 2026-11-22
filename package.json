@@ -16,6 +16,7 @@
     "tauri": "tauri",
     "desktop": "tauri dev",
     "desktop:build": "tauri build",
+    "desktop:package:windows": "tauri build --bundles nsis -- --locked && node scripts/package-windows-portable.mjs",
     "desktop:build:mac": "node scripts/build-macos.mjs"
   },
   "dependencies": {
