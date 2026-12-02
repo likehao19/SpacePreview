@@ -86,7 +86,19 @@ try {
   expect((await page.locator('.directory-sidebar').first().boundingBox()).width).toBe(640);
 
   const folder = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+  const folderErrors = [];
+  folder.on('pageerror', (error) => folderErrors.push(error.message));
+  folder.on('console', (message) => {
+    if (message.type() === 'error') folderErrors.push(message.text());
+  });
   await folder.addInitScript((longName) => {
+    const files = {
+      [longName]: 'Sidebar preview content',
+      '.gitignore': 'node_modules/\ndist/\ntarget/',
+      'Cargo.toml': '[workspace]\nmembers = ["src-tauri"]',
+      'package.json': '{"name":"folder-switch-test"}',
+      'pnpm-lock.yaml': 'lockfileVersion: 9.0',
+    };
     window.isTauri = true;
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
     window.__TAURI_INTERNALS__ = {
@@ -95,7 +107,7 @@ try {
         return 1;
       },
       unregisterCallback() {},
-      async invoke(command) {
+      async invoke(command, args) {
         if (command === 'initial_paths') return { paths: ['C:/sidebar-folder'], text: false };
         if (command === 'inspect_file')
           return {
@@ -108,18 +120,23 @@ try {
           };
         if (command === 'list_directory')
           return {
-            entries: [
-              {
-                id: 'file',
-                path: `C:/sidebar-folder/${longName}`,
-                name: longName,
-                size: 20,
-                modified: 1,
-                directory: false,
-              },
-            ],
+            entries: Object.entries(files).map(([name, text]) => ({
+              id: `C:/sidebar-folder/${name}`,
+              path: `C:/sidebar-folder/${name}`,
+              name,
+              size: new TextEncoder().encode(text).length,
+              modified: 1,
+              revision: '1',
+              directory: false,
+            })),
             nextOffset: null,
           };
+        if (command === 'read_prefix' || command === 'read_range') {
+          const bytes = new TextEncoder().encode(files[args.path.split('/').at(-1)]);
+          const offset = args.offset ?? 0;
+          return bytes.slice(offset, offset + args.limit).buffer;
+        }
+        if (command === 'check_preview_file') return { state: 'unchanged' };
         if (command === 'agent_status')
           return { platform: 'windows', supported: true, running: true, enabled: true };
         if (command === 'file_icon') return new ArrayBuffer(0);
@@ -132,8 +149,23 @@ try {
   });
   await expect(folder.getByRole('button', { name: longName, exact: true })).toBeVisible();
   await resizeAndScroll(folder);
+  const preview = folder.locator('.directory-file-preview');
+  for (let round = 0; round < 2; round++) {
+    for (const [name, text] of [
+      ['.gitignore', 'node_modules/'],
+      ['Cargo.toml', '[workspace]'],
+      ['package.json', 'folder-switch-test'],
+      ['pnpm-lock.yaml', 'lockfileVersion:'],
+    ]) {
+      await folder.locator('.directory-row').filter({ hasText: name }).click();
+      await expect(preview.locator('.code-scroll')).toHaveCount(1);
+      await expect(preview.locator('.code-scroll')).toContainText(text);
+      await expect(preview.locator('.preview-session')).toHaveCount(1);
+    }
+  }
+  expect(folderErrors).toEqual([]);
   console.log(
-    'ZIP/JAR/TAR and folder sidebar drag, keyboard sizing, horizontal scrollbar, narrow-window bounds, tab width restoration and entry preview passed.',
+    'ZIP/JAR/TAR and folder sidebar drag, keyboard sizing, horizontal scrollbar, narrow-window bounds, tab width restoration, entry preview and repeated folder file switching passed.',
   );
 } finally {
   await browser.close();

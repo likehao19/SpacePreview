@@ -220,7 +220,7 @@ export default function DirectoryPreview({
               </PreviewSession>
               {watchFileChanges && (
                 <FileChangeNotice
-                  key={`${selected.id}:${selected.revision}`}
+                  key={`notice:${selected.id}:${selected.revision}`}
                   file={selected}
                   onReload={(previous, latest) =>
                     setStack((current) =>
