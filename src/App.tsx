@@ -36,6 +36,7 @@ import TraySettings from './components/TraySettings';
 import FileChangeNotice from './components/FileChangeNotice';
 import PreviewPreferencesSettings, { usePreviewPreferences } from './components/PreviewPreferences';
 import PreviewSession from './components/PreviewSession';
+import PreviewErrorBoundary from './components/PreviewErrorBoundary';
 import { usePreviewTabs } from './lib/use-preview-tabs';
 import { useAppUpdate } from './lib/use-app-update';
 import { version } from '../package.json';
@@ -196,6 +197,10 @@ export default function App() {
   const spaceAction = useRef<{ action: 'close' | 'text' | 'choose'; version: number } | null>(null);
   const previousArchiveDepth = useRef(0);
   const file = archiveStack.at(-1) ?? files[0];
+  const directorySelection = useRef<PreviewFile | undefined>(undefined);
+  const setDirectorySelection = useCallback((selection: PreviewFile | undefined) => {
+    directorySelection.current = selection;
+  }, []);
   const fileLinkHistory = archiveStack.some((entry) => entry.path);
   const watchFileChanges = !settingsOpen && !opening && !suspended;
   useEffect(() => {
@@ -517,8 +522,9 @@ export default function App() {
     };
   }, [file?.path, closePreview, loadPaths]);
   const openFile = useCallback(async () => {
-    if (!file) return;
-    if (!file.path) {
+    const target = file?.directory ? (directorySelection.current ?? file) : file;
+    if (!target) return;
+    if (!target.path) {
       setToast(
         desktop
           ? '当前预览没有本地路径，请先保存或解压到磁盘，再使用默认应用打开。'
@@ -527,16 +533,17 @@ export default function App() {
       return;
     }
     try {
-      await openDefault(file);
+      await openDefault(target);
     } catch (e) {
       setToast(String(e));
     }
   }, [file]);
   const copyPath = async () => {
-    if (!file) return;
+    const target = file?.directory ? (directorySelection.current ?? file) : file;
+    if (!target) return;
     try {
-      await navigator.clipboard.writeText(file.path ? clipboardPath(file.path) : file.name);
-      setToast(file.path ? '文件路径已复制' : '文件名已复制（当前预览没有本地路径）');
+      await navigator.clipboard.writeText(target.path ? clipboardPath(target.path) : target.name);
+      setToast(target.path ? '文件路径已复制' : '文件名已复制（当前预览没有本地路径）');
     } catch {
       setToast('剪贴板不可用，请在桌面版中重试。');
     }
@@ -797,15 +804,23 @@ export default function App() {
         event.preventDefault();
         setArchiveStack((stack) => stack.slice(0, -1));
       }
+      const action = previewActions.find((name) => matchesAction(event, actions[name]));
+      const directoryRow =
+        event.target instanceof Element && event.target.closest('.directory-row');
+      const directoryAction =
+        file.directory &&
+        directoryRow &&
+        (action === 'copyPath' ||
+          (action === 'openDefault' && directoryRow.classList.contains('selected')));
       if (
         menuOpen ||
-        (event.target instanceof HTMLElement &&
+        (!directoryAction &&
+          event.target instanceof HTMLElement &&
           event.target.closest(
             '[role="tree"], button, [role="slider"], input, textarea, select, [contenteditable]',
           ))
       )
         return;
-      const action = previewActions.find((name) => matchesAction(event, actions[name]));
       if (action) {
         if (
           (action === 'previousFile' || action === 'nextFile') &&
@@ -1181,17 +1196,23 @@ export default function App() {
                       active={depth === archiveStack.length && !settingsOpen && !recording}
                     >
                       <PreviewSession key={item.revision} cache={tabPreview.view(item.id)}>
-                        <Preview
+                        <PreviewErrorBoundary
                           key={`${item.id}:${!item.directory && depth === archiveStack.length ? mode : 'auto'}`}
-                          file={item}
-                          mode={depth === archiveStack.length ? mode : 'auto'}
-                          watchFileChanges={watchFileChanges && depth === archiveStack.length}
-                          onOpen={(inside) => {
-                            request.current++;
-                            setArchiveStack((stack) => [...stack.slice(0, depth), inside]);
-                            setMode('auto');
-                          }}
-                        />
+                        >
+                          <Preview
+                            file={item}
+                            mode={depth === archiveStack.length ? mode : 'auto'}
+                            watchFileChanges={watchFileChanges && depth === archiveStack.length}
+                            onDirectorySelection={
+                              depth === archiveStack.length ? setDirectorySelection : undefined
+                            }
+                            onOpen={(inside) => {
+                              request.current++;
+                              setArchiveStack((stack) => [...stack.slice(0, depth), inside]);
+                              setMode('auto');
+                            }}
+                          />
+                        </PreviewErrorBoundary>
                       </PreviewSession>
                     </FileSearch>
                   </TextAppearanceProvider>

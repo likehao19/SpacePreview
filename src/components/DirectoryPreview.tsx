@@ -1,45 +1,58 @@
 import { usePreviewLoading } from './PreviewLoading';
-import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, FolderOpen, ArrowLeft, ExternalLink } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  ChevronDown,
+  ChevronRight,
+  FolderOpen,
+  ArrowLeft,
+  ExternalLink,
+  RotateCw,
+} from 'lucide-react';
 import type { PreviewFile } from '../lib/files';
 import { listDirectory, openDefault, type DirectoryPage } from '../lib/bridge';
 import FileIcon from './FileIcon';
 import Preview from './Preview';
 import DirectorySidebar from './DirectorySidebar';
-import PreviewSession, { newSessionCache, type SessionCache } from './PreviewSession';
+import PreviewSession, {
+  newSessionCache,
+  usePreviewState,
+  type SessionCache,
+} from './PreviewSession';
 import FileChangeNotice from './FileChangeNotice';
+import PreviewErrorBoundary from './PreviewErrorBoundary';
 
-type Branch = DirectoryPage & { loading?: boolean; error?: string };
+type Branch = DirectoryPage & { error?: string; retryOffset?: number };
 export default function DirectoryPreview({
   file,
   mode,
   watchFileChanges,
+  onSelection,
 }: {
   file: PreviewFile;
   mode: 'auto' | 'text' | 'info';
   watchFileChanges: boolean;
+  onSelection?: (file: PreviewFile | undefined) => void;
 }) {
-  const [branches, setBranches] = useState<Record<string, Branch>>({});
-  const [expanded, setExpanded] = useState(new Set([file.id]));
-  const [stack, setStack] = useState<PreviewFile[]>([]);
-  const sessions = useRef(new Map<string, SessionCache>());
+  const [branches, setBranches] = usePreviewState<Record<string, Branch>>('directory.branches', {});
+  const [expanded, setExpanded] = usePreviewState('directory.expanded', () => new Set([file.id]));
+  const [stack, setStack] = usePreviewState<PreviewFile[]>('directory.stack', []);
+  const [sessions] = usePreviewState('directory.sessions', () => new Map<string, SessionCache>());
+  const [loading, setLoading] = useState(new Set<string>());
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef(new Set<string>());
   const alive = useRef(true);
-  usePreviewLoading(
-    !error && (!branches[file.id] || Object.values(branches).some((branch) => branch.loading)),
-    '正在读取文件夹',
-  );
+  usePreviewLoading(!error && (!branches[file.id] || loading.size > 0), '正在读取文件夹');
   const selected = stack.at(-1);
-  if (selected && !sessions.current.has(selected.id))
-    sessions.current.set(selected.id, newSessionCache());
+  useLayoutEffect(() => {
+    onSelection?.(selected);
+    return () => onSelection?.(undefined);
+  }, [onSelection, selected]);
+  if (selected && !sessions.has(selected.id)) sessions.set(selected.id, newSessionCache());
   const load = async (folder: PreviewFile, offset = 0) => {
     if (pending.current.has(folder.id)) return;
     pending.current.add(folder.id);
-    setBranches((all) => ({
-      ...all,
-      [folder.id]: { entries: all[folder.id]?.entries ?? [], nextOffset: offset, loading: true },
-    }));
+    setLoading((current) => new Set(current).add(folder.id));
     try {
       const page = await listDirectory(folder, offset);
       if (!alive.current) return;
@@ -53,23 +66,75 @@ export default function DirectoryPreview({
         );
         return { ...all, [folder.id]: { entries: unique, nextOffset: page.nextOffset } };
       });
+      return page;
     } catch (reason) {
       if (alive.current)
         setBranches((all) => ({
           ...all,
-          [folder.id]: { ...all[folder.id], loading: false, error: String(reason) },
+          [folder.id]: {
+            ...(all[folder.id] ?? { entries: [], nextOffset: null }),
+            error: String(reason),
+            retryOffset: offset,
+          },
         }));
     } finally {
       pending.current.delete(folder.id);
+      if (alive.current)
+        setLoading((current) => {
+          const next = new Set(current);
+          next.delete(folder.id);
+          return next;
+        });
     }
   };
   useEffect(() => {
     alive.current = true;
-    void load(file);
+    const restore = (folder: PreviewFile) => {
+      const branch = branches[folder.id];
+      if (!branch) void load(folder);
+      else
+        for (const entry of branch.entries) {
+          if (entry.directory && expanded.has(entry.id)) restore(entry);
+        }
+    };
+    restore(file);
     return () => {
       alive.current = false;
     };
   }, [file]);
+  const refresh = async (folder: PreviewFile) => {
+    const page = await load(folder);
+    if (!page || !alive.current) return;
+    if (page.nextOffset == null) {
+      const ids = new Set(page.entries.map((entry) => entry.id));
+      const removed = (branches[folder.id]?.entries ?? []).filter((entry) => !ids.has(entry.id));
+      if (removed.length) {
+        setStack((current) => {
+          const path = current[0]?.path;
+          return removed.some(
+            (entry) =>
+              entry.id === current[0]?.id ||
+              (entry.directory &&
+                entry.path &&
+                (path?.startsWith(`${entry.path}\\`) || path?.startsWith(`${entry.path}/`))),
+          )
+            ? []
+            : current;
+        });
+      }
+    }
+    for (const entry of page.entries) {
+      if (entry.directory && expanded.has(entry.id)) await refresh(entry);
+    }
+  };
+  const refreshDirectory = async () => {
+    setRefreshing(true);
+    try {
+      await refresh(file);
+    } finally {
+      if (alive.current) setRefreshing(false);
+    }
+  };
   const toggle = (folder: PreviewFile) => {
     setExpanded((current) => {
       const next = new Set(current);
@@ -81,6 +146,7 @@ export default function DirectoryPreview({
   };
   const tree = (folder: PreviewFile, depth = 0): React.ReactNode => {
     const branch = branches[folder.id];
+    const busy = loading.has(folder.id);
     return (
       <>
         {branch?.entries.map((entry) => (
@@ -113,21 +179,21 @@ export default function DirectoryPreview({
             )}
           </div>
         ))}
-        {branch?.loading && (
+        {busy && (
           <p className="directory-note" role="status">
             正在读取…
           </p>
         )}
-        {branch?.error && (
+        {!busy && branch?.error && (
           <div className="directory-note" role="alert">
             {branch.error}
-            <button onClick={() => void load(folder, branch.nextOffset ?? 0)}>重试</button>
+            <button onClick={() => void load(folder, branch.retryOffset)}>重试</button>
           </div>
         )}
-        {branch && !branch.loading && !branch.error && !branch.entries.length && (
+        {branch && !busy && !branch.error && !branch.entries.length && (
           <p className="directory-note">空文件夹</p>
         )}
-        {branch?.nextOffset != null && !branch.loading && !branch.error && (
+        {branch?.nextOffset != null && !busy && !branch.error && (
           <button className="directory-more" onClick={() => void load(folder, branch.nextOffset!)}>
             加载更多
           </button>
@@ -138,6 +204,16 @@ export default function DirectoryPreview({
   return (
     <div className="directory-preview">
       <DirectorySidebar>
+        <div className="directory-file-heading">
+          <button
+            title="刷新文件夹"
+            aria-label="刷新文件夹"
+            disabled={refreshing || loading.size > 0}
+            onClick={() => void refreshDirectory()}
+          >
+            <RotateCw size={15} />
+          </button>
+        </div>
         <div
           className="directory-tree"
           role="tree"
@@ -208,15 +284,16 @@ export default function DirectoryPreview({
             <div className="directory-file-preview">
               <PreviewSession
                 key={`${selected.id}:${selected.revision}`}
-                cache={sessions.current.get(selected.id)!}
+                cache={sessions.get(selected.id)!}
               >
-                <Preview
-                  key={`${selected.id}:${mode}`}
-                  file={selected}
-                  mode={mode}
-                  watchFileChanges={watchFileChanges}
-                  onOpen={(entry) => setStack((value) => [...value, entry])}
-                />
+                <PreviewErrorBoundary key={mode}>
+                  <Preview
+                    file={selected}
+                    mode={mode}
+                    watchFileChanges={watchFileChanges}
+                    onOpen={(entry) => setStack((value) => [...value, entry])}
+                  />
+                </PreviewErrorBoundary>
               </PreviewSession>
               {watchFileChanges && (
                 <FileChangeNotice

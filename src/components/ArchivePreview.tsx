@@ -4,6 +4,7 @@ import PreviewToolbar from './PreviewToolbar';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, ArrowLeft, Search, FolderOpen } from 'lucide-react';
 import Preview from './Preview';
+import PreviewErrorBoundary from './PreviewErrorBoundary';
 import { archiveTree, type ArchiveNode } from '../lib/archive-tree';
 import { extension, formatSize, previewMime, type PreviewFile } from '../lib/files';
 import { readRange } from '../lib/bridge';
@@ -25,8 +26,9 @@ function entryReason(entry: ArchiveEntry, maxMiB: number) {
   if (entry.directory) return '';
   if (entry.size > maxMiB * 1024 * 1024 || entry.compressed > maxMiB * 1024 * 1024)
     return `压缩或展开大小超过 ${maxMiB} MiB`;
-  if (entry.encrypted) return '已加密';
-  return entry.sourcePath === undefined && ![0, 8].includes(entry.method ?? -1) ? '算法不支持' : '';
+  return !entry.encrypted && entry.sourcePath === undefined && ![0, 8].includes(entry.method ?? -1)
+    ? '算法不支持'
+    : '';
 }
 
 export default function ArchivePreview({ file }: { file: PreviewFile }) {
@@ -36,6 +38,7 @@ export default function ArchivePreview({ file }: { file: PreviewFile }) {
   const [entries, setEntries] = useState<ArchiveEntry[] | null>(null);
   const [error, setError] = useState('');
   const [entryError, setEntryError] = useState('');
+  const [encryptedEntry, setEncryptedEntry] = useState<ArchiveEntry>();
   const [expanded, setExpanded] = usePreviewState('archive.expanded', () => new Set<string>());
   const [visible, setVisible] = usePreviewState<Record<string, number>>('archive.visible', {});
   const [stack, setStack] = useState<PreviewFile[]>([]);
@@ -117,6 +120,7 @@ export default function ArchivePreview({ file }: { file: PreviewFile }) {
         setVisible({});
       }
       setEntryError('');
+      setEncryptedEntry(undefined);
       setExtracting(false);
       if (!zip) {
         const archive = await openArchive(file, controller.signal, password, entryLimit);
@@ -172,18 +176,33 @@ export default function ArchivePreview({ file }: { file: PreviewFile }) {
       else next.add(id);
       return next;
     });
-  const openEntry = async (entry: ArchiveEntry) => {
+  const openEntry = async (entry: ArchiveEntry, entryPassword?: string) => {
     if (entry.directory || entryReason(entry, entryMiB)) return;
     setSelected(`file:${entry.index}:${entry.name}`);
     setStack([]);
     extraction.current?.abort();
     const controller = new AbortController();
     extraction.current = controller;
-    setExtracting(true);
     setEntryError('');
+    setEncryptedEntry(entry.encrypted ? entry : undefined);
+    if (entry.encrypted && entryPassword === undefined) {
+      setExtracting(false);
+      return;
+    }
+    setExtracting(true);
     try {
       let blob: Blob;
-      if (session.current) {
+      if (entry.encrypted && entryPassword !== undefined) {
+        const { readEncryptedZipEntry } = await import('../lib/encrypted-zip');
+        blob = await readEncryptedZipEntry(
+          file.size,
+          read,
+          entry,
+          entryPassword,
+          entryLimit,
+          controller.signal,
+        );
+      } else if (session.current) {
         blob = await session.current.extract(entry, entryLimit);
       } else {
         const bytes = await readZipEntry(
@@ -204,6 +223,7 @@ export default function ArchivePreview({ file }: { file: PreviewFile }) {
         blob = new Blob([result.data as Uint8Array<ArrayBuffer>]);
       }
       if (controller.signal.aborted) return;
+      setEncryptedEntry(undefined);
       const name = entry.name.split('/').pop() || entry.name;
       const mime = previewMime(name);
       blob = blob.slice(0, blob.size, mime);
@@ -218,7 +238,14 @@ export default function ArchivePreview({ file }: { file: PreviewFile }) {
         },
       ]);
     } catch (e) {
-      if (!controller.signal.aborted) setEntryError(e instanceof Error ? e.message : String(e));
+      if (!controller.signal.aborted)
+        setEntryError(
+          entry.encrypted
+            ? '无法解密此条目，请检查密码或确认压缩包完整。'
+            : e instanceof Error
+              ? e.message
+              : String(e),
+        );
     } finally {
       if (!controller.signal.aborted) setExtracting(false);
     }
@@ -377,7 +404,26 @@ export default function ArchivePreview({ file }: { file: PreviewFile }) {
         </div>
       </DirectorySidebar>
       <section className="directory-content">
-        {extracting || entryError ? (
+        {encryptedEntry && !extracting ? (
+          <form
+            className="preview-message"
+            key={encryptedEntry.index}
+            onSubmit={(event) => {
+              event.preventDefault();
+              const form = event.currentTarget;
+              const password = String(new FormData(form).get('password') ?? '');
+              form.reset();
+              void openEntry(encryptedEntry, password);
+            }}
+          >
+            <h3>{encryptedEntry.name}</h3>
+            <label className="search">
+              <input type="password" name="password" aria-label="ZIP 条目密码" required autoFocus />
+            </label>
+            <button type="submit">解密预览</button>
+            {entryError && <p role="alert">{entryError}</p>}
+          </form>
+        ) : extracting || entryError ? (
           <div className="preview-message" role={entryError ? 'alert' : 'status'}>
             {extracting && <span className="spinner" />}
             {entryError || '正在读取所选文件…'}
@@ -408,12 +454,13 @@ export default function ArchivePreview({ file }: { file: PreviewFile }) {
             </div>
             <div className="directory-file-preview">
               <PreviewSession key={current.id} cache={childView(current.name)}>
-                <Preview
-                  key={current.id}
-                  file={current}
-                  mode="auto"
-                  onOpen={(entry) => setStack((value) => [...value, entry])}
-                />
+                <PreviewErrorBoundary>
+                  <Preview
+                    file={current}
+                    mode="auto"
+                    onOpen={(entry) => setStack((value) => [...value, entry])}
+                  />
+                </PreviewErrorBoundary>
               </PreviewSession>
             </div>
           </>

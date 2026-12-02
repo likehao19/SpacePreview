@@ -94,11 +94,13 @@ export default function Preview({
   mode,
   onOpen,
   watchFileChanges = false,
+  onDirectorySelection,
 }: {
   file: PreviewFile;
   mode: 'auto' | 'text' | 'info';
   onOpen: (file: PreviewFile) => void;
   watchFileChanges?: boolean;
+  onDirectorySelection?: (file: PreviewFile | undefined) => void;
 }) {
   const registered = detectKind(file.name);
   const textContainer = [
@@ -169,7 +171,13 @@ export default function Preview({
   usePreviewLoading(!kind && !file.directory && !tooLarge, '正在识别文件类型');
   if (file.directory)
     return (
-      <DirectoryPreview key={file.id} file={file} mode={mode} watchFileChanges={watchFileChanges} />
+      <DirectoryPreview
+        key={file.id}
+        file={file}
+        mode={mode}
+        watchFileChanges={watchFileChanges}
+        onSelection={onDirectorySelection}
+      />
     );
   if (tooLarge && (mode === 'info' || showInfo || registered === 'binary'))
     return <BinaryPreview file={file} />;
@@ -627,7 +635,11 @@ function PdfPreview({ file, presentation = false }: { file: PreviewFile; present
     ),
   );
   const [error, setError] = useState('');
-  usePreviewLoading(!doc && !error, '正在读取 PDF 文档');
+  const [passwordRequest, setPasswordRequest] = useState<{
+    submit: (password: string) => void;
+    incorrect: boolean;
+  }>();
+  usePreviewLoading(!doc && !error && !passwordRequest, '正在读取 PDF 文档');
   const scroll = useRef<HTMLDivElement>(null);
   const currentPage = useRef(1);
   const [pageSize, setPageSize] = useState({ width: 684, height: 910 });
@@ -645,6 +657,7 @@ function PdfPreview({ file, presentation = false }: { file: PreviewFile; present
   const [hits, setHits] = useState<{ page: number; snippet: string }[]>([]);
   const [searchNote, setSearchNote] = useState('');
   const [outline, setOutline] = useState<{ title: string; dest: unknown; depth: number }[]>([]);
+  const [visibleOutline, setVisibleOutline] = usePreviewState('pdf.visibleOutline', 500);
   useFileSearch(
     useMemo(
       () =>
@@ -700,14 +713,16 @@ function PdfPreview({ file, presentation = false }: { file: PreviewFile; present
       .getOutline()
       .then((items) => {
         const flat: { title: string; dest: unknown; depth: number }[] = [];
-        const collect = (nodes: NonNullable<typeof items>, depth: number) => {
-          for (const node of nodes) {
-            if (flat.length >= 1000 || depth > 20) break;
-            flat.push({ title: node.title, dest: node.dest, depth });
-            collect(node.items, depth + 1);
+        const levels = [items?.values()];
+        while (levels.length) {
+          const node = levels.at(-1)?.next().value;
+          if (!node) {
+            levels.pop();
+            continue;
           }
-        };
-        if (items) collect(items, 0);
+          flat.push({ title: node.title, dest: node.dest, depth: levels.length - 1 });
+          if (node.items.length) levels.push(node.items.values());
+        }
         if (!cancelled) setOutline(flat);
       })
       .catch(() => {});
@@ -774,6 +789,7 @@ function PdfPreview({ file, presentation = false }: { file: PreviewFile; present
     setError('');
     setDoc(null);
     setOutline([]);
+    setPasswordRequest(undefined);
     setPage(1);
     currentPage.current = 1;
     if (!url) return;
@@ -794,6 +810,13 @@ function PdfPreview({ file, presentation = false }: { file: PreviewFile; present
           wasmUrl: `${import.meta.env.BASE_URL}pdfjs/wasm/`,
           iccUrl: `${import.meta.env.BASE_URL}pdfjs/iccs/`,
         });
+        task.onPassword = (submit: (password: string) => void, reason: number) => {
+          if (!cancelled)
+            setPasswordRequest({
+              submit,
+              incorrect: reason === pdf.PasswordResponses.INCORRECT_PASSWORD,
+            });
+        };
         return task.promise.then(async (document) => {
           const first = await document.getPage(1);
           const size = first.getViewport({ scale: 1.15 });
@@ -844,6 +867,22 @@ function PdfPreview({ file, presentation = false }: { file: PreviewFile; present
       />
       {error ? (
         <ErrorNotice message={error} onRetry={() => setRetry((value) => value + 1)} />
+      ) : passwordRequest ? (
+        <form
+          className="preview-message"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const password = new FormData(event.currentTarget).get('password');
+            setPasswordRequest(undefined);
+            passwordRequest.submit(String(password ?? ''));
+          }}
+        >
+          <h3>{passwordRequest.incorrect ? 'PDF 密码不正确' : '此 PDF 需要密码'}</h3>
+          <label className="search">
+            <input autoFocus required type="password" name="password" aria-label="PDF 密码" />
+          </label>
+          <button type="submit">打开 PDF</button>
+        </form>
       ) : (
         <>
           <PreviewToolbar className="content-toolbar pdf-toolbar">
@@ -898,16 +937,21 @@ function PdfPreview({ file, presentation = false }: { file: PreviewFile; present
                 ) : (
                   <>
                     {!outline.length && <p>此 PDF 没有内置目录。</p>}
-                    {outline.map((item, index) => (
+                    {outline.slice(0, visibleOutline).map((item, index) => (
                       <button
                         key={index}
-                        style={{ paddingLeft: 12 + item.depth * 12 }}
+                        style={{ paddingLeft: 12 + Math.min(item.depth, 8) * 12 }}
                         disabled={!item.dest}
                         onClick={() => void goToDestination(item.dest)}
                       >
                         {item.title}
                       </button>
                     ))}
+                    {outline.length > visibleOutline && (
+                      <button onClick={() => setVisibleOutline((count) => count + 500)}>
+                        显示更多目录（剩余 {outline.length - visibleOutline} 项）
+                      </button>
+                    )}
                   </>
                 )}
               </aside>
