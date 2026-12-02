@@ -45,10 +45,10 @@ class ReleaseTests(unittest.TestCase):
         text += b'\ntrusted comment: test\n' + base64.b64encode(sign(sig + b'test')) + b'\n'
         return base64.b64encode(text).decode()
 
-    def fixture(self, tag='v1.0.0'):
+    def fixture(self, tag='v1.0.0', portable=False):
         directory = Path(self.temporary.name) / (tag + '-' + next(tempfile._get_candidate_names()))
         directory.mkdir()
-        for name in mirror.asset_names(tag) - {'latest.json', 'SHA256SUMS.txt'}:
+        for name in mirror.asset_names(tag, portable=portable) - {'latest.json', 'SHA256SUMS.txt'}:
             if not name.endswith('.sig'):
                 (directory / name).write_bytes((name + '\n').encode() * 20)
         platforms = {}
@@ -64,10 +64,24 @@ class ReleaseTests(unittest.TestCase):
 
     def checks(self, directory, release):
         tag = release['tag_name']
-        (directory / 'SHA256SUMS.txt').write_text(''.join(f'{hashlib.sha256((directory / name).read_bytes()).hexdigest()}  {name}\n' for name in sorted(mirror.asset_names(tag) - {'SHA256SUMS.txt'})))
+        names = mirror.asset_names(tag, portable=(directory / f'SpacePreview-{tag[1:]}-windows-x64-portable.zip').exists())
+        (directory / 'SHA256SUMS.txt').write_text(''.join(f'{hashlib.sha256((directory / name).read_bytes()).hexdigest()}  {name}\n' for name in sorted(names - {'SHA256SUMS.txt'})))
         release['assets'] = [{'name': name, 'size': (directory / name).stat().st_size,
                               'digest': 'sha256:' + hashlib.sha256((directory / name).read_bytes()).hexdigest(),
-                              'browser_download_url': f'https://github.com/{mirror.REPOSITORY}/releases/download/{tag}/{name}'} for name in sorted(mirror.asset_names(tag))]
+                              'browser_download_url': f'https://github.com/{mirror.REPOSITORY}/releases/download/{tag}/{name}'} for name in sorted(names)]
+
+    def test_portable_zip_publication_and_corruption(self):
+        directory, release = self.fixture(portable=True)
+        name = 'SpacePreview-1.0.0-windows-x64-portable.zip'
+        self.assertIn(name, mirror.release_assets(release)[1])
+        self.assertTrue(self.upload(directory, release))
+        link = self.root / 'current' / 'latest' / 'SpacePreview-windows-x64-portable.zip'
+        self.assertEqual(link.read_bytes(), (self.root / 'current' / 'v1.0.0' / name).read_bytes())
+        directory, release = self.fixture(tag='v1.0.1', portable=True)
+        name = 'SpacePreview-1.0.1-windows-x64-portable.zip'
+        (directory / name).write_bytes(b'bad')
+        with self.assertRaises(ValueError): self.upload(directory, release)
+        self.assertTrue(link.exists())
 
     def upload(self, directory, release):
         stream = io.BytesIO()

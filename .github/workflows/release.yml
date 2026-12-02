@@ -133,12 +133,13 @@ jobs:
           TAG="v$VERSION"
           test "$GITHUB_REF_NAME" = "$TAG"
           test -f "release-assets/SpacePreview-$VERSION-windows-x64-setup.exe"
+          test -s "release-assets/SpacePreview-$VERSION-windows-x64-portable.zip"
           test -f "release-assets/SpacePreview-$VERSION-macos-x64.dmg"
           test -f "release-assets/SpacePreview-$VERSION-macos-arm64.dmg"
           test -f "release-assets/SpacePreview-$VERSION-linux-x64.deb"
           test -f "release-assets/SpacePreview-$VERSION-linux-x64.AppImage"
           test -f "release-assets/latest.json"
-          (cd release-assets && sha256sum *.exe *.dmg *.deb *.AppImage *.tar.gz *.sig latest.json > SHA256SUMS.txt)
+          (cd release-assets && sha256sum *.exe *.zip *.dmg *.deb *.AppImage *.tar.gz *.sig latest.json > SHA256SUMS.txt)
           if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "SpacePreview $TAG" --notes-file RELEASE-NOTES.md
           fi

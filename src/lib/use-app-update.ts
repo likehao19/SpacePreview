@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { check, type Update } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { desktop } from './bridge';
+import { invoke } from '@tauri-apps/api/core';
 
 type Phase =
   | 'idle'
@@ -85,6 +86,21 @@ export function useAppUpdate() {
     const found = update.current;
     if (!found || busy.current) return;
     busy.current = true;
+    try {
+      if (await invoke<boolean>('portable_mode')) {
+        setState((current) => ({
+          ...current,
+          phase: 'available',
+          error: '便携版请从官网下载新版便携 ZIP，退出瞬览后完整解压替换。',
+        }));
+        busy.current = false;
+        return;
+      }
+    } catch {
+      busy.current = false;
+      setState((current) => ({ ...current, error: '暂时无法确认运行模式，请重试。' }));
+      return;
+    }
     setNotice(false);
     setState((current) => ({
       ...current,

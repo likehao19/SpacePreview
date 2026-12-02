@@ -16,6 +16,7 @@
     "tauri": "tauri",
     "desktop": "tauri dev",
     "desktop:build": "tauri build",
+    "postdesktop:build": "node scripts/package-portable.mjs",
     "desktop:build:mac": "node scripts/build-macos.mjs"
   },
   "dependencies": {

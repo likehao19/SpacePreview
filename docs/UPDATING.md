@@ -8,6 +8,14 @@ macOS 替换应用后重启。重启失败时保留「重启瞬览」入口，�
 后台检查失败不弹窗，设置中显示错误；浏览器体验版禁用更新。
 更新检查只请求发布清单和更新包，不发送预览文件内容或路径。
 
+Windows 便携版通过程序同目录的 `.spacepreview-portable` 标记识别。可以检查新版本，
+但不会运行 NSIS 安装器；请退出程序后下载新版便携 ZIP，完整解压替换，保留标记文件。
+便携版需要系统已安装 WebView2 Runtime，设置和缓存仍使用当前用户的应用数据目录。
+Windows 本地运行 `npm run desktop:build` 后自动生成
+`release-assets/SpacePreview-版本号-windows-x64-portable.zip`；CI 发布也会生成同名文件，
+与安装版同时发布并纳入 SHA-256 校验。直接调用 `tauri build` 后可运行
+`node scripts/package-portable.mjs` 补生成便携包。
+
 ## 发布要求
 
 - 更新地址：`https://spacepreview.likh.cn/downloads/latest.json`。

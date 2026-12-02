@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { updateAssetName } from './updater-manifest.mjs';
+import { createWindowsPortable } from './windows-portable.mjs';
 
 const [target, platform] = process.argv.slice(2);
 const targets = {
@@ -24,6 +25,7 @@ if (windows) {
   if (binary.toString('ascii', pe, pe + 4) !== 'PE\0\0' || binary.readUInt16LE(pe + 4) !== 0x8664) {
     throw new Error('Expected a Windows x64 executable.');
   }
+  createWindowsPortable(path.join(built, 'space-preview.exe'), destination, version);
 } else if (linux) {
   const binary = fs.readFileSync(path.join(built, 'space-preview'));
   if (

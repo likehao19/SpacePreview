@@ -35,6 +35,7 @@ async function open(mode = 'available', desktop = true) {
         unregisterCallback() {},
         async invoke(command, args) {
           window.updateCalls.push({ command, rid: args?.rid });
+          if (command === 'portable_mode') return window.updateMode === 'portable';
           if (command === 'plugin:event|listen') return ++id;
           if (command === 'plugin:window|is_maximized' || command === 'autostart_enabled')
             return false;
@@ -68,7 +69,7 @@ async function open(mode = 'available', desktop = true) {
         },
       };
     }, mode);
-  await page.goto(url);
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
   await expect(page.getByRole('button', { name: '关于与更新', exact: true })).toBeVisible();
   return page;
 }
@@ -173,7 +174,7 @@ try {
   await expect(page.getByRole('progressbar')).not.toHaveAttribute('value');
   await expect(page.getByLabel('软件更新')).toContainText('4 KB');
   await page.setViewportSize({ width: 640, height: 480 });
-  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('button', { name: '通用', exact: true }).click();
   await page.getByRole('button', { name: '深色', exact: true }).click();
   await settings(page);
   await page.getByLabel('软件更新').scrollIntoViewIfNeeded();
@@ -197,9 +198,17 @@ try {
   expect(await calls(page, 'plugin:process|restart')).toBe(2);
   expect(await calls(page, 'plugin:updater|download_and_install')).toBe(2);
   await page.close();
+  const portable = await open('portable');
+  await settings(portable);
+  await portable.getByRole('button', { name: '检查更新', exact: true }).click();
+  await portable.getByRole('button', { name: '下载并安装' }).click();
+  await expect(portable.getByRole('alert')).toContainText('便携 ZIP');
+  expect(await calls(portable, 'plugin:updater|download_and_install')).toBe(0);
+  expect(await calls(portable, 'plugin:process|restart')).toBe(0);
+  await portable.close();
   expect(errors).toEqual([]);
   console.log(
-    'Updater UI passed: browser fallback, startup/manual checks, offline retry, duplicate suppression, resource cleanup, safe notes, download progress, signature/install failure, restart retry, small/dark layout.',
+    'Updater UI passed: browser fallback, startup/manual checks, offline retry, duplicate suppression, resource cleanup, safe notes, download progress, signature/install failure, restart retry, small/dark layout and portable installer blocking.',
   );
 } finally {
   await browser.close();

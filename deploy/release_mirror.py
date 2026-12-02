@@ -41,10 +41,12 @@ def version(tag):
     return tuple(map(int, tag[1:].split(".")))
 
 
-def asset_names(tag):
+def asset_names(tag, portable=False):
     version(tag)
     packages = {f"SpacePreview-{tag[1:]}-{suffix}" for suffix in INSTALLERS + list(TARGETS.values())}
     signed = {f"SpacePreview-{tag[1:]}-{suffix}.sig" for suffix in TARGETS.values()}
+    if portable:
+        packages.add(f"SpacePreview-{tag[1:]}-windows-x64-portable.zip")
     return packages | signed | {"latest.json", "SHA256SUMS.txt"}
 
 
@@ -84,10 +86,11 @@ def release_assets(release):
         raise ValueError("Release is not published and stable")
     entries = release["assets"]
     assets = {entry["name"]: entry for entry in entries}
-    if len(assets) != len(entries) or not asset_names(tag) <= assets.keys():
+    names = asset_names(tag, f"SpacePreview-{tag[1:]}-windows-x64-portable.zip" in assets)
+    if len(assets) != len(entries) or not names <= assets.keys():
         raise ValueError("Incomplete or duplicate release assets")
     total = 0
-    for name in asset_names(tag):
+    for name in names:
         entry = assets[name]
         size = entry["size"]
         if type(size) is not int or not 0 < size <= (MAX_JSON if name in {"latest.json", "SHA256SUMS.txt"} or name.endswith(".sig") else MAX_FILE):
@@ -97,7 +100,7 @@ def release_assets(release):
             raise ValueError("Unexpected source asset URL")
     if total > MAX_TOTAL:
         raise ValueError("Release exceeds disk budget")
-    return tag, {name: assets[name] for name in asset_names(tag)}
+    return tag, {name: assets[name] for name in names}
 
 
 def verify_signature(path, encoded, public_key, prehash):
@@ -248,7 +251,9 @@ class Mirror:
         (public / "latest.json").symlink_to(f"{tag}/latest.json")
         (public / "SHA256SUMS.txt").symlink_to(f"{tag}/SHA256SUMS.txt")
         (public / "latest").mkdir()
-        for suffix in INSTALLERS:
+        for suffix in INSTALLERS + ["windows-x64-portable.zip"]:
+            if f"SpacePreview-{tag[1:]}-{suffix}" not in assets:
+                continue
             (public / "latest" / f"SpacePreview-{suffix}").symlink_to(f"../{tag}/SpacePreview-{tag[1:]}-{suffix}")
         for entry in public.rglob("*"):
             if not entry.is_symlink():
@@ -306,7 +311,8 @@ class Mirror:
                 stage = Path(temporary)
                 source = stage / "source"
                 source.mkdir()
-                allowed = asset_names(tag) | {"_release.json"}
+                required = asset_names(tag) | {"_release.json"}
+                allowed = asset_names(tag, portable=True) | {"_release.json"}
                 seen, total = set(), 0
                 with tarfile.open(fileobj=stream, mode="r|") as archive:
                     for member in archive:
@@ -321,7 +327,7 @@ class Mirror:
                             shutil.copyfileobj(incoming, output, 64 * 1024)
                 # Consume tar padding so a successful duplicate does not break the upload pipe.
                 remaining = stream.read(1024 * 1024 + 1)
-                if len(remaining) > 1024 * 1024 or remaining.strip(b"\0") or seen != allowed:
+                if len(remaining) > 1024 * 1024 or remaining.strip(b"\0") or not required <= seen:
                     raise ValueError("Incomplete or invalid upload")
                 release = json.loads((source / "_release.json").read_text())
                 (source / "_release.json").unlink()

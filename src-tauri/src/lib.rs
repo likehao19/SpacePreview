@@ -10,6 +10,15 @@ use std::{
 use tauri::{Emitter, Manager, State};
 
 mod autostart;
+
+#[tauri::command]
+fn portable_mode() -> bool {
+    cfg!(windows)
+        && std::env::current_exe()
+            .ok()
+            .and_then(|path| path.parent().map(|folder| folder.join(".spacepreview-portable")))
+            .is_some_and(|marker| marker.is_file())
+}
 mod diagnostics;
 mod dwg;
 pub use dwg::worker_main as dwg_worker_main;
@@ -763,6 +772,7 @@ pub fn run() {
             dwg::cancel_dwg,
             open_project_page,
             initial_paths,
+            portable_mode,
             autostart_enabled,
             set_autostart,
             tray::tray_visible,
