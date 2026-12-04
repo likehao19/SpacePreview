@@ -6,9 +6,14 @@ set -euo pipefail
 : "${SPACEPREVIEW_DEPLOY_HOST:?Missing deployment host}"
 : "${SPACEPREVIEW_DEPLOY_KEY:?Missing dedicated deployment key}"
 : "${SPACEPREVIEW_DEPLOY_KNOWN_HOSTS:?Missing pinned SSH host keys}"
-VERSION=$(node -p "require('./package.json').version")
-TAG="v$VERSION"
-test "${GITHUB_REF_NAME:-$TAG}" = "$TAG"
+if [ "$#" -eq 1 ]; then
+  TAG=$1
+  [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+else
+  VERSION=$(node -p "require('./package.json').version")
+  TAG="v$VERSION"
+  test "${GITHUB_REF_NAME:-$TAG}" = "$TAG"
+fi
 UPLOAD_TEMP=$(mktemp -d)
 trap 'rm -rf "$UPLOAD_TEMP"' EXIT
 umask 077
@@ -40,7 +45,7 @@ for attempt in 1 2 3; do
   cat "$UPLOAD_TEMP/receive-error" >&2
   if [ "$files" = "$UPLOAD_TEMP/files" ] &&
     grep -q -- '-windows-x64-portable\.zip$' "$files" &&
-    grep -q '^ValueError: Unsafe or duplicate upload member$' "$UPLOAD_TEMP/receive-error"; then
+    grep -Fxq 'Sync failed: Unsafe or duplicate upload member' "$UPLOAD_TEMP/receive-error"; then
     # The portable entry is sent first. Older receivers reject it before reading the rest.
     files="$UPLOAD_TEMP/legacy-files"
     grep -v -- '-windows-x64-portable\.zip$' "$UPLOAD_TEMP/files" > "$files"

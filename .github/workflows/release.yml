@@ -4,6 +4,11 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      mirror_tag:
+        description: Resync an already published release to the official download server
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -14,6 +19,7 @@ concurrency:
 
 jobs:
   build:
+    if: inputs.mirror_tag == ''
     name: Build ${{ matrix.platform }}
     strategy:
       fail-fast: false
@@ -154,3 +160,25 @@ jobs:
           SPACEPREVIEW_DEPLOY_KEY: ${{ secrets.SPACEPREVIEW_DEPLOY_KEY }}
           SPACEPREVIEW_DEPLOY_KNOWN_HOSTS: ${{ secrets.SPACEPREVIEW_DEPLOY_KNOWN_HOSTS }}
         run: bash scripts/upload-release.sh
+
+  sync-published-release:
+    if: github.event_name == 'workflow_dispatch' && inputs.mirror_tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download and sync existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MIRROR_TAG: ${{ inputs.mirror_tag }}
+          SPACEPREVIEW_DEPLOY_HOST: ${{ secrets.SPACEPREVIEW_DEPLOY_HOST }}
+          SPACEPREVIEW_DEPLOY_KEY: ${{ secrets.SPACEPREVIEW_DEPLOY_KEY }}
+          SPACEPREVIEW_DEPLOY_KNOWN_HOSTS: ${{ secrets.SPACEPREVIEW_DEPLOY_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$MIRROR_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release download "$MIRROR_TAG" --repo "$GITHUB_REPOSITORY" --pattern '*' --dir release-assets
+          bash scripts/upload-release.sh "$MIRROR_TAG"
