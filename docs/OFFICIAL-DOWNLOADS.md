@@ -17,11 +17,11 @@
 
 Actions Secrets：`SPACEPREVIEW_DEPLOY_HOST`、`SPACEPREVIEW_DEPLOY_KEY`、`SPACEPREVIEW_DEPLOY_KNOWN_HOSTS`。更新签名仍为原来的 `TAURI_SIGNING_PRIVATE_KEY`，不能轮换为新公钥。
 
-Windows 额外发布 `SpacePreview-版本号-windows-x64-portable.zip`，包含运行资源和许可证，
-同步后可通过 `/downloads/latest/SpacePreview-windows-x64-portable.zip` 下载。
-同步程序兼容旧版没有 ZIP 的发布；新版 ZIP 存在时必须同时验证其大小和 SHA-256。
-首次发布带便携 ZIP 的版本前，必须将本仓库更新后的 `deploy/release_mirror.py`
-部署到 `/opt/spacepreview-release-mirror/release_mirror.py`；旧接收程序不接受这个新增文件。
+Windows 额外发布 `SpacePreview-版本号-windows-x64-portable.zip` 及同名 `.sha256`。
+GitHub 的 `SHA256SUMS.txt` 保留既有资产列表，让旧接收器继续同步安装包与应用更新。
+新版接收程序根据 GitHub 的大小与 SHA-256 验证 ZIP，并将其纳入官网公开校验清单及
+`/downloads/latest/SpacePreview-windows-x64-portable.zip` 下载地址。
+旧接收程序拒绝便携 ZIP 时，发布流程会重试只同步既有资产，便携 ZIP 仍可从 GitHub 下载。
 
 部署使用独立 `spacepreview-deploy` 系统账号与独立 Ed25519 SSH 密钥。公钥在 root 拥有且部署用户不可写的 `/var/lib/spacepreview-deploy/.ssh/authorized_keys` 中，设置 `restrict` 和强制接收命令，只允许 `receive v数字.数字.数字`，禁止任意 shell、PTY、转发和用户 rc。账号不能修改同步程序、服务或 Nginx 配置，无 sudo 权限。CI 使用专用 `known_hosts`、`StrictHostKeyChecking=yes`、`IdentitiesOnly=yes`，不使用管理员密钥。主机密钥变化时停止，须经已信任渠道复核再更新 Secret，不能自动 keyscan 接受新密钥。
 

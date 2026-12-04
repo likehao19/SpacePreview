@@ -1,6 +1,6 @@
 [package]
 name = "space-preview"
-version = "0.10.26"
+version = "0.10.27"
 description = "A quiet, local-first file previewer"
 authors = ["SpacePreview"]
 edition = "2021"

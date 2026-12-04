@@ -65,7 +65,7 @@ class ReleaseTests(unittest.TestCase):
     def checks(self, directory, release):
         tag = release['tag_name']
         names = mirror.asset_names(tag, portable=(directory / f'SpacePreview-{tag[1:]}-windows-x64-portable.zip').exists())
-        (directory / 'SHA256SUMS.txt').write_text(''.join(f'{hashlib.sha256((directory / name).read_bytes()).hexdigest()}  {name}\n' for name in sorted(names - {'SHA256SUMS.txt'})))
+        (directory / 'SHA256SUMS.txt').write_text(''.join(f'{hashlib.sha256((directory / name).read_bytes()).hexdigest()}  {name}\n' for name in sorted(mirror.asset_names(tag) - {'SHA256SUMS.txt'})))
         release['assets'] = [{'name': name, 'size': (directory / name).stat().st_size,
                               'digest': 'sha256:' + hashlib.sha256((directory / name).read_bytes()).hexdigest(),
                               'browser_download_url': f'https://github.com/{mirror.REPOSITORY}/releases/download/{tag}/{name}'} for name in sorted(names)]
@@ -77,9 +77,11 @@ class ReleaseTests(unittest.TestCase):
         self.assertTrue(self.upload(directory, release))
         link = self.root / 'current' / 'latest' / 'SpacePreview-windows-x64-portable.zip'
         self.assertEqual(link.read_bytes(), (self.root / 'current' / 'v1.0.0' / name).read_bytes())
+        self.assertIn(name, (self.root / 'current' / 'SHA256SUMS.txt').read_text())
         directory, release = self.fixture(tag='v1.0.1', portable=True)
         name = 'SpacePreview-1.0.1-windows-x64-portable.zip'
-        (directory / name).write_bytes(b'bad')
+        payload = (directory / name).read_bytes()
+        (directory / name).write_bytes(bytes([payload[0] ^ 1]) + payload[1:])
         with self.assertRaises(ValueError): self.upload(directory, release)
         self.assertTrue(link.exists())
 

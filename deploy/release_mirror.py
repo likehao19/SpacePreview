@@ -143,7 +143,7 @@ def validate(directory, release, public_key=PUBLIC_KEY):
         if not match or match[2] in checks:
             raise ValueError("Invalid checksum list")
         checks[match[2]] = match[1]
-    if checks.keys() != assets.keys() - {"SHA256SUMS.txt"}:
+    if checks.keys() != asset_names(tag) - {"SHA256SUMS.txt"}:
         raise ValueError("Incomplete checksum list")
     hashes = {}
     for name, entry in assets.items():
@@ -158,7 +158,7 @@ def validate(directory, release, public_key=PUBLIC_KEY):
         digest = sha.hexdigest()
         if name in checks and digest != checks[name]:
             raise ValueError(f"SHA-256 mismatch: {name}")
-        if entry.get("digest") and entry["digest"] != "sha256:" + digest:
+        if (entry.get("digest") or name.endswith("-portable.zip")) and entry.get("digest") != "sha256:" + digest:
             raise ValueError(f"GitHub digest mismatch: {name}")
         hashes[name] = prehash.digest()
     manifest = json.loads((directory / "latest.json").read_text())
@@ -241,6 +241,9 @@ class Mirror:
         checks = {line.split("  ")[1]: line.split("  ")[0]
                   for line in (packages / "SHA256SUMS.txt").read_text().splitlines()}
         checks["latest.json"] = hashlib.sha256((packages / "latest.json").read_bytes()).hexdigest()
+        portable = f"SpacePreview-{tag[1:]}-windows-x64-portable.zip"
+        if portable in assets:
+            checks[portable] = assets[portable]["digest"].removeprefix("sha256:")
         (packages / "SHA256SUMS.txt").write_text("".join(f"{checks[name]}  {name}\n" for name in sorted(checks)))
         write_json(public / "release.json", {
             "tag_name": tag, "version": tag[1:], "body": manifest["notes"],
