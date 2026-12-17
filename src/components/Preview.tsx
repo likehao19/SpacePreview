@@ -52,6 +52,7 @@ import {
 import { readInStages } from '../lib/progressive-read';
 import { readStructuredInStages } from '../lib/progressive-office';
 import { readOfficeXmlPackage } from '../lib/office-range';
+import { presentationCover } from '../lib/presentation-cover';
 import { parseInWorker } from '../lib/worker-client';
 import type { WorkerResult } from '../lib/worker-types';
 import type { WorkerRequest } from '../lib/worker-types';
@@ -556,6 +557,38 @@ function TiffPreview({ file }: { file: PreviewFile }) {
   );
 }
 
+function PresentationLoading({ file }: { file: PreviewFile }) {
+  const [cover, setCover] = useState('');
+  useEffect(() => {
+    if (!/\.(pptx|pptm|ppsx|ppsm|potx|potm)$/i.test(file.name)) return;
+    const controller = new AbortController();
+    let url = '';
+    // Let a native cache hit finish before requesting any extra file ranges.
+    const timer = setTimeout(() => {
+      void presentationCover(file.size, (offset, length) => readRange(file, offset, length), controller.signal)
+        .then((blob) => {
+          if (!blob || controller.signal.aborted) return;
+          url = URL.createObjectURL(blob);
+          setCover(url);
+        })
+        .catch(() => {}); // Missing or invalid covers never block the full preview.
+    }, 100);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [file]);
+  return cover ? (
+    <div className="preview-message">
+      <img className="presentation-cover" src={cover} alt="幻灯片内嵌封面" onError={() => setCover('')} />
+      <p>正在生成高清页面…</p>
+    </div>
+  ) : (
+    <Loading label="正在生成幻灯片页面，首次打开可能需要一点时间…" />
+  );
+}
+
 function PresentationPreview({ file }: { file: PreviewFile }) {
   const available = desktop && !!file.path;
   const [pdf, setPdf] = useState<PreviewFile | null>(null);
@@ -613,7 +646,7 @@ function PresentationPreview({ file }: { file: PreviewFile }) {
       ) : pdf ? (
         <PdfPreview file={pdf} presentation />
       ) : (
-        <Loading label="正在生成幻灯片页面，首次打开可能需要一点时间…" />
+        <PresentationLoading key={file.id} file={file} />
       )}
     </>
   );

@@ -37,16 +37,26 @@ fn office_path(path: &Path) -> String {
 }
 
 pub fn render(source: &Path, cache: &Path) -> Result<PathBuf, String> {
-    let _guard = CONVERSION.lock().map_err(|error| error.to_string())?;
     let info = fs::metadata(source).map_err(|error| error.to_string())?;
     let modified = info.modified().map_err(|error| error.to_string())?;
     let key = cache_key(source, info.len(), modified);
-    fs::create_dir_all(cache).map_err(|error| error.to_string())?;
     let output = cache.join(format!("{key}.pdf"));
     if valid_pdf(&output) {
         return Ok(output);
     }
+    let _guard = CONVERSION.lock().map_err(|error| error.to_string())?;
+    // Another request may have completed the same deck while we waited.
+    if valid_pdf(&output) {
+        return Ok(output);
+    }
+    fs::create_dir_all(cache).map_err(|error| error.to_string())?;
     let pending = cache.join(format!("{key}.pending.pdf"));
+    let ready = cache.join(format!("{key}.ready.pdf"));
+    for path in [&pending, &ready] {
+        if path.exists() {
+            fs::remove_file(path).map_err(|error| error.to_string())?;
+        }
+    }
     // Paths are environment values, never interpolated into PowerShell code.
     let shell = PathBuf::from(std::env::var_os("SystemRoot").ok_or("无法定位 Windows 系统目录。")?)
         .join("System32/WindowsPowerShell/v1.0/powershell.exe");
@@ -60,6 +70,7 @@ pub fn render(source: &Path, cache: &Path) -> Result<PathBuf, String> {
         ])
         .env("SPACEPREVIEW_PPT_SOURCE", office_path(source))
         .env("SPACEPREVIEW_PPT_OUTPUT", office_path(&pending))
+        .env("SPACEPREVIEW_PPT_READY", office_path(&ready))
         .creation_flags(0x08000000) // CREATE_NO_WINDOW
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -71,6 +82,21 @@ pub fn render(source: &Path, cache: &Path) -> Result<PathBuf, String> {
         if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
             break status.success();
         }
+        // The script has released Office and published a complete PDF. PowerShell
+        // can still spend a long time shutting down its COM runtime.
+        if ready.exists() {
+            thread::spawn(move || {
+                while matches!(child.try_wait(), Ok(None)) {
+                    if started.elapsed() > Duration::from_secs(90) {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(250));
+                }
+            });
+            break true;
+        }
         if started.elapsed() > Duration::from_secs(90) {
             // Stop only our helper; never terminate the user's PowerPoint process.
             let _ = child.kill();
@@ -80,19 +106,20 @@ pub fn render(source: &Path, cache: &Path) -> Result<PathBuf, String> {
         }
         thread::sleep(Duration::from_millis(100));
     };
-    if !success || !valid_pdf(&pending) {
+    if !success || !valid_pdf(&ready) {
         let _ = fs::remove_file(&pending);
+        let _ = fs::remove_file(&ready);
         return Err("无法生成幻灯片页面，请确认已安装并激活 Microsoft PowerPoint，且文件没有密码保护。已切换文字速览。".into());
     }
     let updated = fs::metadata(source).map_err(|error| error.to_string())?;
     if updated.len() != info.len() || updated.modified().ok() != Some(modified) {
-        let _ = fs::remove_file(&pending);
+        let _ = fs::remove_file(&ready);
         return Err("转换期间文件发生变化，请重新打开预览。".into());
     }
     if output.exists() {
         fs::remove_file(&output).map_err(|error| error.to_string())?;
     }
-    fs::rename(&pending, &output).map_err(|error| error.to_string())?;
+    fs::rename(&ready, &output).map_err(|error| error.to_string())?;
     Ok(output)
 }
 
