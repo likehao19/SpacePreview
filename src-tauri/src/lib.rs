@@ -376,9 +376,19 @@ fn open_document_url(url: String) -> Result<(), String> {
     open::that(url.as_str()).map_err(|error| error.to_string())
 }
 
+static PRESENTATIONS: std::sync::LazyLock<Mutex<HashSet<String>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashSet::new()));
+
+#[tauri::command]
+fn cancel_presentation(job: String) {
+    PRESENTATIONS.lock().unwrap().remove(&job);
+}
+
 #[tauri::command]
 async fn render_presentation(
     path: String,
+    job: String,
+    slide: tauri::ipc::Channel<tauri::ipc::Response>,
     app: tauri::AppHandle,
     state: State<'_, PreviewState>,
 ) -> Result<FileInfo, String> {
@@ -402,16 +412,26 @@ async fn render_presentation(
             .app_cache_dir()
             .map_err(|error| error.to_string())?
             .join("presentations");
+        PRESENTATIONS.lock().unwrap().insert(job.clone());
+        let id = job.clone();
         let output = tauri::async_runtime::spawn_blocking(move || {
-            windows_presentation::render(&source, &cache)
+            windows_presentation::render(
+                &source,
+                &cache,
+                || PRESENTATIONS.lock().unwrap().contains(&id),
+                |bytes| {
+                    let _ = slide.send(tauri::ipc::Response::new(bytes));
+                },
+            )
         })
-        .await
-        .map_err(|error| error.to_string())??;
+        .await;
+        cancel_presentation(job);
+        let output = output.map_err(|error| error.to_string())??;
         inspect_file(output.to_string_lossy().into_owned(), app, state)
     }
     #[cfg(not(windows))]
     {
-        let _ = (source, app);
+        let _ = (source, app, job, slide);
         Err("此系统暂未接入原始幻灯片页面渲染，已切换文字速览。".into())
     }
 }
@@ -761,6 +781,7 @@ pub fn run() {
             open_document_url,
             file_icon,
             render_presentation,
+            cancel_presentation,
             read_prefix,
             read_range,
             read_html_resource,

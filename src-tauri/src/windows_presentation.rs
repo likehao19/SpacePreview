@@ -2,16 +2,116 @@ use std::{
     collections::hash_map::DefaultHasher,
     fs,
     hash::{Hash, Hasher},
-    io::Read,
+    io::{BufRead, BufReader, Read, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::Mutex,
+    process::{Child, Command, Stdio},
+    sync::{mpsc, Mutex},
     thread,
     time::{Duration, Instant, SystemTime},
 };
 
-static CONVERSION: Mutex<()> = Mutex::new(());
+struct Worker {
+    child: Child,
+    replies: mpsc::Receiver<String>,
+    last_used: Instant,
+}
+
+static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
+
+impl Worker {
+    fn start() -> Result<Self, String> {
+        let shell =
+            PathBuf::from(std::env::var_os("SystemRoot").ok_or("无法定位 Windows 系统目录。")?)
+                .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        let mut child = Command::new(shell)
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                include_str!("presentation.ps1"),
+            ])
+            .creation_flags(0x08000000)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let stdout = child.stdout.take().unwrap();
+        let (tx, replies) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let pid = child.id();
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_secs(5));
+            let Ok(mut slot) = WORKER.try_lock() else {
+                continue;
+            };
+            let Some(worker) = slot.as_ref() else { break };
+            if worker.child.id() != pid {
+                break;
+            }
+            if worker.last_used.elapsed() >= Duration::from_secs(30) {
+                let mut worker = slot.take().unwrap();
+                drop(slot);
+                // EOF releases the COM reference without quitting the user's PowerPoint.
+                worker.child.stdin.take();
+                let _ = worker.child.wait();
+                break;
+            }
+        });
+        Ok(Self {
+            child,
+            replies,
+            last_used: Instant::now(),
+        })
+    }
+
+    fn send(&mut self, message: &str) -> Result<(), String> {
+        writeln!(self.child.stdin.as_mut().unwrap(), "{message}").map_err(|e| e.to_string())
+    }
+
+    fn convert(
+        &mut self,
+        source: &Path,
+        output: &Path,
+        image: &Path,
+        active: &dyn Fn() -> bool,
+        preview: impl FnOnce(Vec<u8>),
+    ) -> Result<(), String> {
+        let request = serde_json::json!({"source":office_path(source),"output":office_path(output),"image":office_path(image)});
+        self.send(&request.to_string())?;
+        let started = Instant::now();
+        let receive = |worker: &Self| {
+            worker
+                .replies
+                .recv_timeout(Duration::from_secs(90).saturating_sub(started.elapsed()))
+                .map_err(|_| "幻灯片转换超时或服务已退出。".to_string())
+        };
+        let mut reply = receive(self)?;
+        if matches!(reply.as_str(), "opened" | "slide") {
+            let export = active();
+            self.send(if export { "export" } else { "cancel" })?;
+            if export && reply == "slide" {
+                if let Ok(bytes) = fs::read(image) {
+                    preview(bytes);
+                }
+            }
+            reply = receive(self)?;
+        }
+        self.last_used = Instant::now();
+        match reply.as_str() {
+            "done" | "cancelled" => Ok(()),
+            _ => Err("无法生成幻灯片页面，请确认已安装并激活 Microsoft PowerPoint，且文件没有密码保护。已切换文字速览。".into()),
+        }
+    }
+}
 
 fn cache_key(path: &Path, size: u64, modified: SystemTime) -> String {
     let mut hash = DefaultHasher::new();
@@ -36,7 +136,12 @@ fn office_path(path: &Path) -> String {
     }
 }
 
-pub fn render(source: &Path, cache: &Path) -> Result<PathBuf, String> {
+pub fn render(
+    source: &Path,
+    cache: &Path,
+    active: impl Fn() -> bool,
+    preview: impl FnOnce(Vec<u8>),
+) -> Result<PathBuf, String> {
     let info = fs::metadata(source).map_err(|error| error.to_string())?;
     let modified = info.modified().map_err(|error| error.to_string())?;
     let key = cache_key(source, info.len(), modified);
@@ -44,82 +149,50 @@ pub fn render(source: &Path, cache: &Path) -> Result<PathBuf, String> {
     if valid_pdf(&output) {
         return Ok(output);
     }
-    let _guard = CONVERSION.lock().map_err(|error| error.to_string())?;
+    let mut slot = WORKER.lock().map_err(|error| error.to_string())?;
+    if !active() {
+        return Err("已取消预览".into());
+    }
     // Another request may have completed the same deck while we waited.
     if valid_pdf(&output) {
         return Ok(output);
     }
     fs::create_dir_all(cache).map_err(|error| error.to_string())?;
     let pending = cache.join(format!("{key}.pending.pdf"));
-    let ready = cache.join(format!("{key}.ready.pdf"));
-    for path in [&pending, &ready] {
+    let image = cache.join(format!("{key}.png"));
+    for path in [&pending, &image] {
         if path.exists() {
-            fs::remove_file(path).map_err(|error| error.to_string())?;
+            fs::remove_file(path).map_err(|e| e.to_string())?;
         }
     }
-    // Paths are environment values, never interpolated into PowerShell code.
-    let shell = PathBuf::from(std::env::var_os("SystemRoot").ok_or("无法定位 Windows 系统目录。")?)
-        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    let mut child = Command::new(shell)
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            include_str!("presentation.ps1"),
-        ])
-        .env("SPACEPREVIEW_PPT_SOURCE", office_path(source))
-        .env("SPACEPREVIEW_PPT_OUTPUT", office_path(&pending))
-        .env("SPACEPREVIEW_PPT_READY", office_path(&ready))
-        .creation_flags(0x08000000) // CREATE_NO_WINDOW
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    let started = Instant::now();
-    let success = loop {
-        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
-            break status.success();
-        }
-        // The script has released Office and published a complete PDF. PowerShell
-        // can still spend a long time shutting down its COM runtime.
-        if ready.exists() {
-            thread::spawn(move || {
-                while matches!(child.try_wait(), Ok(None)) {
-                    if started.elapsed() > Duration::from_secs(90) {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(250));
-                }
-            });
-            break true;
-        }
-        if started.elapsed() > Duration::from_secs(90) {
-            // Stop only our helper; never terminate the user's PowerPoint process.
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = fs::remove_file(&pending);
-            return Err("幻灯片页面转换超时，已切换文字速览。可使用默认应用查看。".into());
-        }
-        thread::sleep(Duration::from_millis(100));
-    };
-    if !success || !valid_pdf(&ready) {
+    if slot.is_none() {
+        *slot = Some(Worker::start()?);
+    }
+    let result = slot
+        .as_mut()
+        .unwrap()
+        .convert(source, &pending, &image, &active, preview);
+    let _ = fs::remove_file(&image);
+    if let Err(error) = result {
+        let mut worker = slot.take().unwrap();
+        let _ = worker.child.kill();
+        let _ = worker.child.wait();
         let _ = fs::remove_file(&pending);
-        let _ = fs::remove_file(&ready);
-        return Err("无法生成幻灯片页面，请确认已安装并激活 Microsoft PowerPoint，且文件没有密码保护。已切换文字速览。".into());
+        return Err(error);
+    }
+    if !active() || !valid_pdf(&pending) {
+        let _ = fs::remove_file(&pending);
+        return Err("幻灯片转换已取消或未生成有效页面。".into());
     }
     let updated = fs::metadata(source).map_err(|error| error.to_string())?;
     if updated.len() != info.len() || updated.modified().ok() != Some(modified) {
-        let _ = fs::remove_file(&ready);
+        let _ = fs::remove_file(&pending);
         return Err("转换期间文件发生变化，请重新打开预览。".into());
     }
     if output.exists() {
         fs::remove_file(&output).map_err(|error| error.to_string())?;
     }
-    fs::rename(&ready, &output).map_err(|error| error.to_string())?;
+    fs::rename(&pending, &output).map_err(|error| error.to_string())?;
     Ok(output)
 }
 
@@ -154,10 +227,10 @@ mod tests {
         let original = fs::read(&source).unwrap();
         let cache =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-results/presentation-cache");
-        let pdf = render(&source, &cache).unwrap();
+        let pdf = render(&source, &cache, || true, |_| {}).unwrap();
         assert!(valid_pdf(&pdf));
         let time = fs::metadata(&pdf).unwrap().modified().unwrap();
-        assert_eq!(render(&source, &cache).unwrap(), pdf);
+        assert_eq!(render(&source, &cache, || true, |_| {}).unwrap(), pdf);
         assert_eq!(fs::metadata(&pdf).unwrap().modified().unwrap(), time);
         assert_eq!(fs::read(source).unwrap(), original);
     }

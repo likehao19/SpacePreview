@@ -2226,6 +2226,11 @@ button:disabled:hover {
 .slide-controls button {
   display: flex;
 }
+.presentation-first {
+  max-width: 100%;
+  max-height: calc(100vh - 150px);
+  object-fit: contain;
+}
 .presentation-cover {
   width: min(80%, 640px);
   max-height: 60vh;

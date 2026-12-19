@@ -1,4 +1,4 @@
-import { convertFileSrc, invoke, isTauri } from '@tauri-apps/api/core';
+import { Channel, convertFileSrc, invoke, isTauri } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import type { PreviewFile } from './files';
 import { readWholeFile } from './full-read';
@@ -46,8 +46,18 @@ export interface DirectoryPage {
 export function listDirectory(file: PreviewFile, offset = 0): Promise<DirectoryPage> {
   return invoke('list_directory', { path: file.path, offset });
 }
-export async function renderPresentation(file: PreviewFile): Promise<PreviewFile> {
-  return invoke<PreviewFile>('render_presentation', { path: file.path });
+export async function renderPresentation(file: PreviewFile, signal: AbortSignal, onSlide: (image: Blob) => void): Promise<PreviewFile> {
+  const job = crypto.randomUUID();
+  const slide = new Channel<ArrayBuffer>((bytes) => {
+    if (!signal.aborted) onSlide(new Blob([bytes], { type: 'image/png' }));
+  });
+  const cancel = () => void invoke('cancel_presentation', { job }).catch(() => {});
+  signal.addEventListener('abort', cancel);
+  try {
+    return await invoke<PreviewFile>('render_presentation', { path: file.path, job, slide });
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
 }
 export async function readBytes(file: PreviewFile, limit: number): Promise<Uint8Array> {
   if (file.blob) return new Uint8Array(await file.blob.slice(0, limit).arrayBuffer());

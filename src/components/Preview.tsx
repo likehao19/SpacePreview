@@ -557,9 +557,14 @@ function TiffPreview({ file }: { file: PreviewFile }) {
   );
 }
 
-function PresentationLoading({ file }: { file: PreviewFile }) {
+function PresentationLoading({ file, slide }: { file: PreviewFile; slide: Blob | null }) {
   const [cover, setCover] = useState('');
   useEffect(() => {
+    if (slide) {
+      const url = URL.createObjectURL(slide);
+      setCover(url);
+      return () => URL.revokeObjectURL(url);
+    }
     if (!/\.(pptx|pptm|ppsx|ppsm|potx|potm)$/i.test(file.name)) return;
     const controller = new AbortController();
     let url = '';
@@ -578,11 +583,11 @@ function PresentationLoading({ file }: { file: PreviewFile }) {
       controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [file]);
+  }, [file, slide]);
   return cover ? (
     <div className="preview-message">
-      <img className="presentation-cover" src={cover} alt="幻灯片内嵌封面" onError={() => setCover('')} />
-      <p>正在生成高清页面…</p>
+      <img className={slide ? 'presentation-first' : 'presentation-cover'} src={cover} alt={slide ? '幻灯片首页' : '幻灯片内嵌封面'} onError={() => setCover('')} />
+      <p>{slide ? '正在生成其余页面…' : '正在生成高清页面…'}</p>
     </div>
   ) : (
     <Loading label="正在生成幻灯片页面，首次打开可能需要一点时间…" />
@@ -592,28 +597,34 @@ function PresentationLoading({ file }: { file: PreviewFile }) {
 function PresentationPreview({ file }: { file: PreviewFile }) {
   const available = desktop && !!file.path;
   const [pdf, setPdf] = useState<PreviewFile | null>(null);
+  const [slide, setSlide] = useState<Blob | null>(null);
   const [text, setText] = useState(!available);
   const [note, setNote] = useState('');
   usePreviewLoading(available && !text && !pdf && !note, '正在转换幻灯片页面');
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
+    setSlide(null);
     setPdf(null);
     setText(!available);
     setNote(available ? '' : '当前环境提供文字速览；Windows 安装 PowerPoint 后可预览原始页面。');
     if (available) {
-      void renderPresentation(file)
+      void renderPresentation(file, controller.signal, setSlide)
         .then((rendered) => {
-          if (active) setPdf(rendered);
+          if (!controller.signal.aborted) {
+            setSlide(null);
+            setPdf(rendered);
+          }
         })
         .catch((error) => {
-          if (active) {
+          if (!controller.signal.aborted) {
+            setSlide(null);
             setNote(String(error));
             setText(true);
           }
         });
     }
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [file, available]);
   return (
@@ -646,7 +657,7 @@ function PresentationPreview({ file }: { file: PreviewFile }) {
       ) : pdf ? (
         <PdfPreview file={pdf} presentation />
       ) : (
-        <PresentationLoading key={file.id} file={file} />
+        <PresentationLoading key={file.id} file={file} slide={slide} />
       )}
     </>
   );
