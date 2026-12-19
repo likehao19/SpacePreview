@@ -1,7 +1,7 @@
 {
   "name": "space-preview",
   "private": true,
-  "version": "0.10.25",
+  "version": "0.10.27",
   "type": "module",
   "scripts": {
     "predev": "node scripts/prepare-pdf.mjs && node scripts/prepare-formats.mjs",
@@ -17,6 +17,7 @@
     "desktop": "tauri dev",
     "desktop:build": "tauri build",
     "desktop:package:windows": "tauri build --bundles nsis -- --locked && node scripts/package-windows-portable.mjs",
+    "postdesktop:build": "node scripts/package-portable.mjs",
     "desktop:build:mac": "node scripts/build-macos.mjs"
   },
   "dependencies": {
@@ -28,6 +29,7 @@
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.14.0",
     "@viz-js/viz": "^3.31.0",
+    "@zip.js/zip.js": "2.25.1",
     "assimpjs": "^0.0.10",
     "buffer": "^6.0.3",
     "comlink": "^4.4.2",

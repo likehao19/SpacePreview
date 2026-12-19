@@ -29,3 +29,6 @@ try {
     }
 }
 if ($failed) { exit 1 }
+if ($env:SPACEPREVIEW_PPT_READY) {
+    [IO.File]::Move($env:SPACEPREVIEW_PPT_OUTPUT, $env:SPACEPREVIEW_PPT_READY)
+}

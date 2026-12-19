@@ -27,7 +27,8 @@ with tempfile.TemporaryDirectory(prefix='spacepreview-public-qa-') as temporary:
         assert 'cache-control: no-store' in headers.read_text().lower()
     release = json.loads((root / 'release.json').read_text())
     tag = release['tag_name']
-    names = asset_names(tag)
+    portable = f'SpacePreview-{tag[1:]}-windows-x64-portable.zip' in {item['name'] for item in release['assets']}
+    names = asset_names(tag, portable=portable)
     manifest = json.loads((root / 'latest.json').read_text())
     assert manifest['version'] == tag[1:] and set(manifest['platforms']) == set(TARGETS)
     checks = dict((line.split('  ')[1], line.split('  ')[0]) for line in (root / 'SHA256SUMS.txt').read_text().splitlines())
@@ -57,9 +58,11 @@ with tempfile.TemporaryDirectory(prefix='spacepreview-public-qa-') as temporary:
                 assert item['signature'] == (root / (name + '.sig')).read_text().strip()
                 verify_signature(path, item['signature'], PUBLIC_KEY, prehash.digest())
         print(f'OK {name}: {path.stat().st_size} bytes, SHA-256 verified', flush=True)
-    for suffix in ['windows-x64-setup.exe', 'macos-x64.dmg', 'macos-arm64.dmg', 'linux-x64.AppImage', 'linux-x64.deb']:
+    suffixes = ['windows-x64-setup.exe', 'macos-x64.dmg', 'macos-arm64.dmg', 'linux-x64.AppImage', 'linux-x64.deb']
+    if portable: suffixes.append('windows-x64-portable.zip')
+    for suffix in suffixes:
         headers = root / 'fallback.headers'
         curl(f'{PUBLIC_BASE}/latest/SpacePreview-{suffix}', headers, head=True)
         body = headers.read_text().lower()
         assert 'cache-control: no-store' in body and 'accept-ranges: bytes' in body
-    print(f'Public HTTPS validation passed for {tag}: all installers, update packages, hashes, four pinned-key signatures and five fallback links. Temporary downloads removed on exit.')
+    print(f'Public HTTPS validation passed for {tag}: all installers, update packages, hashes, four pinned-key signatures and {len(suffixes)} fallback links. Temporary downloads removed on exit.')

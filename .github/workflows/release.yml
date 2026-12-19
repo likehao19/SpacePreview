@@ -4,6 +4,11 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      mirror_tag:
+        description: Resync an already published release to the official download server
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -14,6 +19,7 @@ concurrency:
 
 jobs:
   build:
+    if: inputs.mirror_tag == ''
     name: Build ${{ matrix.platform }}
     strategy:
       fail-fast: false
@@ -133,12 +139,14 @@ jobs:
           TAG="v$VERSION"
           test "$GITHUB_REF_NAME" = "$TAG"
           test -f "release-assets/SpacePreview-$VERSION-windows-x64-setup.exe"
+          test -s "release-assets/SpacePreview-$VERSION-windows-x64-portable.zip"
           test -f "release-assets/SpacePreview-$VERSION-macos-x64.dmg"
           test -f "release-assets/SpacePreview-$VERSION-macos-arm64.dmg"
           test -f "release-assets/SpacePreview-$VERSION-linux-x64.deb"
           test -f "release-assets/SpacePreview-$VERSION-linux-x64.AppImage"
           test -f "release-assets/latest.json"
           (cd release-assets && sha256sum *.exe *.dmg *.deb *.AppImage *.tar.gz *.sig latest.json > SHA256SUMS.txt)
+          (cd release-assets && sha256sum "SpacePreview-$VERSION-windows-x64-portable.zip" > "SpacePreview-$VERSION-windows-x64-portable.zip.sha256")
           if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "SpacePreview $TAG" --notes-file RELEASE-NOTES.md
           fi
@@ -152,3 +160,25 @@ jobs:
           SPACEPREVIEW_DEPLOY_KEY: ${{ secrets.SPACEPREVIEW_DEPLOY_KEY }}
           SPACEPREVIEW_DEPLOY_KNOWN_HOSTS: ${{ secrets.SPACEPREVIEW_DEPLOY_KNOWN_HOSTS }}
         run: bash scripts/upload-release.sh
+
+  sync-published-release:
+    if: github.event_name == 'workflow_dispatch' && inputs.mirror_tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download and sync existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MIRROR_TAG: ${{ inputs.mirror_tag }}
+          SPACEPREVIEW_DEPLOY_HOST: ${{ secrets.SPACEPREVIEW_DEPLOY_HOST }}
+          SPACEPREVIEW_DEPLOY_KEY: ${{ secrets.SPACEPREVIEW_DEPLOY_KEY }}
+          SPACEPREVIEW_DEPLOY_KNOWN_HOSTS: ${{ secrets.SPACEPREVIEW_DEPLOY_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$MIRROR_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release download "$MIRROR_TAG" --repo "$GITHUB_REPOSITORY" --pattern '*' --dir release-assets
+          bash scripts/upload-release.sh "$MIRROR_TAG"

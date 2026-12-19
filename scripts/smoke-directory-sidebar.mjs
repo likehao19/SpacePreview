@@ -69,13 +69,11 @@ try {
     await target.setViewportSize({ width: 1200, height: 800 });
   };
   for (const extension of ['zip', 'jar', 'tar']) {
-    await page
-      .locator('input[type=file]')
-      .setInputFiles({
-        name: `sidebar.${extension}`,
-        mimeType: 'application/octet-stream',
-        buffer: Buffer.from(extension === 'tar' ? tar : zip),
-      });
+    await page.locator('input[type=file]').setInputFiles({
+      name: `sidebar.${extension}`,
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.from(extension === 'tar' ? tar : zip),
+    });
     await page.getByRole('button', { name: 'deep', exact: true }).click();
     await page.getByRole('button', { name: 'nested', exact: true }).click();
     await resizeAndScroll(page);
@@ -86,7 +84,28 @@ try {
   expect((await page.locator('.directory-sidebar').first().boundingBox()).width).toBe(640);
 
   const folder = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+  const folderErrors = [];
+  folder.on('pageerror', (error) => folderErrors.push(error.message));
+  folder.on('console', (message) => {
+    if (message.type() === 'error') folderErrors.push(message.text());
+  });
   await folder.addInitScript((longName) => {
+    localStorage.setItem('preview-preferences', JSON.stringify({ tabs: true }));
+    const files = {
+      [longName]: 'Sidebar preview content',
+      '.gitignore': 'node_modules/\ndist/\ntarget/',
+      'Cargo.toml': '[workspace]\nmembers = ["src-tauri"]',
+      'package.json': '{"name":"folder-switch-test"}',
+      'pnpm-lock.yaml': 'lockfileVersion: 9.0',
+    };
+    window.directoryTestFiles = files;
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText: (text) => {
+          window.copiedPreviewPath = text;
+        },
+      },
+    });
     window.isTauri = true;
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
     window.__TAURI_INTERNALS__ = {
@@ -95,7 +114,7 @@ try {
         return 1;
       },
       unregisterCallback() {},
-      async invoke(command) {
+      async invoke(command, args) {
         if (command === 'initial_paths') return { paths: ['C:/sidebar-folder'], text: false };
         if (command === 'inspect_file')
           return {
@@ -106,20 +125,38 @@ try {
             modified: 1,
             directory: true,
           };
+        if (command === 'list_directory' && args.path === 'C:/sidebar-folder/nested')
+          return { entries: [], nextOffset: null };
         if (command === 'list_directory')
           return {
             entries: [
               {
-                id: 'file',
-                path: `C:/sidebar-folder/${longName}`,
-                name: longName,
-                size: 20,
+                id: 'nested',
+                path: 'C:/sidebar-folder/nested',
+                name: 'nested',
+                size: 0,
                 modified: 1,
-                directory: false,
+                directory: true,
               },
+              ...Object.entries(files).map(([name, text]) => ({
+                id: `C:/sidebar-folder/${name}`,
+                path: `C:/sidebar-folder/${name}`,
+                name,
+                size: new TextEncoder().encode(text).length,
+                modified: 1,
+                revision: '1',
+                directory: false,
+              })),
             ],
             nextOffset: null,
           };
+        if (command === 'read_prefix' || command === 'read_range') {
+          const bytes = new TextEncoder().encode(files[args.path.split('/').at(-1)]);
+          const offset = args.offset ?? 0;
+          return bytes.slice(offset, offset + args.limit).buffer;
+        }
+        if (command === 'check_preview_file') return { state: 'unchanged' };
+        if (command === 'open_default') window.openedPreviewPath = args.path;
         if (command === 'agent_status')
           return { platform: 'windows', supported: true, running: true, enabled: true };
         if (command === 'file_icon') return new ArrayBuffer(0);
@@ -132,8 +169,47 @@ try {
   });
   await expect(folder.getByRole('button', { name: longName, exact: true })).toBeVisible();
   await resizeAndScroll(folder);
+  const preview = folder.locator('.directory-file-preview');
+  for (let round = 0; round < 2; round++) {
+    for (const [name, text] of [
+      ['.gitignore', 'node_modules/'],
+      ['Cargo.toml', '[workspace]'],
+      ['package.json', 'folder-switch-test'],
+      ['pnpm-lock.yaml', 'lockfileVersion:'],
+    ]) {
+      await folder.locator('.directory-row').filter({ hasText: name }).click();
+      await expect(preview.locator('.code-scroll')).toHaveCount(1);
+      await expect(preview.locator('.code-scroll')).toContainText(text);
+      await expect(preview.locator('.preview-session')).toHaveCount(1);
+    }
+  }
+  await folder.keyboard.press('Control+Shift+c');
+  expect(await folder.evaluate(() => window.copiedPreviewPath)).toMatch(/pnpm-lock\.yaml$/);
+  await folder.keyboard.press('Enter');
+  expect(await folder.evaluate(() => window.openedPreviewPath)).toBe(
+    'C:/sidebar-folder/pnpm-lock.yaml',
+  );
+  await folder.getByRole('button', { name: 'nested', exact: true }).click();
+  await expect(folder.getByText('空文件夹', { exact: true })).toBeVisible();
+  await folder.locator('input[type=file]').setInputFiles({
+    name: 'other.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('Other tab'),
+  });
+  await folder.getByRole('tab', { name: 'sidebar-folder', exact: true }).click();
+  await expect(preview.locator('.code-scroll')).toContainText('lockfileVersion:');
+  await expect(folder.getByText('空文件夹', { exact: true })).toBeVisible();
+  await folder.evaluate(() => {
+    delete window.directoryTestFiles['pnpm-lock.yaml'];
+    window.directoryTestFiles['new.txt'] = 'Added on disk';
+  });
+  await folder.getByRole('button', { name: '刷新文件夹' }).click();
+  await expect(folder.getByRole('button', { name: 'new.txt', exact: true })).toBeVisible();
+  await expect(folder.getByRole('button', { name: 'pnpm-lock.yaml', exact: true })).toHaveCount(0);
+  await expect(preview).toHaveCount(0);
+  expect(folderErrors).toEqual([]);
   console.log(
-    'ZIP/JAR/TAR and folder sidebar drag, keyboard sizing, horizontal scrollbar, narrow-window bounds, tab width restoration and entry preview passed.',
+    'ZIP/JAR/TAR and folder sidebar smoke passed, including folder actions, refresh, and selection and expansion restoration across tabs.',
   );
 } finally {
   await browser.close();

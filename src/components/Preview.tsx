@@ -52,6 +52,7 @@ import {
 import { readInStages } from '../lib/progressive-read';
 import { readStructuredInStages } from '../lib/progressive-office';
 import { readOfficeXmlPackage } from '../lib/office-range';
+import { presentationCover } from '../lib/presentation-cover';
 import { parseInWorker } from '../lib/worker-client';
 import type { WorkerResult } from '../lib/worker-types';
 import type { WorkerRequest } from '../lib/worker-types';
@@ -93,10 +94,14 @@ export default function Preview({
   file,
   mode,
   onOpen,
+  watchFileChanges = false,
+  onDirectorySelection,
 }: {
   file: PreviewFile;
   mode: 'auto' | 'text' | 'info';
   onOpen: (file: PreviewFile) => void;
+  watchFileChanges?: boolean;
+  onDirectorySelection?: (file: PreviewFile | undefined) => void;
 }) {
   const registered = detectKind(file.name);
   const textContainer = [
@@ -165,7 +170,16 @@ export default function Preview({
             : detected
           : registered;
   usePreviewLoading(!kind && !file.directory && !tooLarge, '正在识别文件类型');
-  if (file.directory) return <DirectoryPreview key={file.id} file={file} mode={mode} />;
+  if (file.directory)
+    return (
+      <DirectoryPreview
+        key={file.id}
+        file={file}
+        mode={mode}
+        watchFileChanges={watchFileChanges}
+        onSelection={onDirectorySelection}
+      />
+    );
   if (tooLarge && (mode === 'info' || showInfo || registered === 'binary'))
     return <BinaryPreview file={file} />;
   if (tooLarge && mode !== 'info' && !showInfo)
@@ -543,6 +557,38 @@ function TiffPreview({ file }: { file: PreviewFile }) {
   );
 }
 
+function PresentationLoading({ file }: { file: PreviewFile }) {
+  const [cover, setCover] = useState('');
+  useEffect(() => {
+    if (!/\.(pptx|pptm|ppsx|ppsm|potx|potm)$/i.test(file.name)) return;
+    const controller = new AbortController();
+    let url = '';
+    // Let a native cache hit finish before requesting any extra file ranges.
+    const timer = setTimeout(() => {
+      void presentationCover(file.size, (offset, length) => readRange(file, offset, length), controller.signal)
+        .then((blob) => {
+          if (!blob || controller.signal.aborted) return;
+          url = URL.createObjectURL(blob);
+          setCover(url);
+        })
+        .catch(() => {}); // Missing or invalid covers never block the full preview.
+    }, 100);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [file]);
+  return cover ? (
+    <div className="preview-message">
+      <img className="presentation-cover" src={cover} alt="幻灯片内嵌封面" onError={() => setCover('')} />
+      <p>正在生成高清页面…</p>
+    </div>
+  ) : (
+    <Loading label="正在生成幻灯片页面，首次打开可能需要一点时间…" />
+  );
+}
+
 function PresentationPreview({ file }: { file: PreviewFile }) {
   const available = desktop && !!file.path;
   const [pdf, setPdf] = useState<PreviewFile | null>(null);
@@ -600,7 +646,7 @@ function PresentationPreview({ file }: { file: PreviewFile }) {
       ) : pdf ? (
         <PdfPreview file={pdf} presentation />
       ) : (
-        <Loading label="正在生成幻灯片页面，首次打开可能需要一点时间…" />
+        <PresentationLoading key={file.id} file={file} />
       )}
     </>
   );
@@ -622,7 +668,11 @@ function PdfPreview({ file, presentation = false }: { file: PreviewFile; present
     ),
   );
   const [error, setError] = useState('');
-  usePreviewLoading(!doc && !error, '正在读取 PDF 文档');
+  const [passwordRequest, setPasswordRequest] = useState<{
+    submit: (password: string) => void;
+    incorrect: boolean;
+  }>();
+  usePreviewLoading(!doc && !error && !passwordRequest, '正在读取 PDF 文档');
   const scroll = useRef<HTMLDivElement>(null);
   const currentPage = useRef(1);
   const [pageSize, setPageSize] = useState({ width: 684, height: 910 });
@@ -640,6 +690,7 @@ function PdfPreview({ file, presentation = false }: { file: PreviewFile; present
   const [hits, setHits] = useState<{ page: number; snippet: string }[]>([]);
   const [searchNote, setSearchNote] = useState('');
   const [outline, setOutline] = useState<{ title: string; dest: unknown; depth: number }[]>([]);
+  const [visibleOutline, setVisibleOutline] = usePreviewState('pdf.visibleOutline', 500);
   useFileSearch(
     useMemo(
       () =>
@@ -695,14 +746,16 @@ function PdfPreview({ file, presentation = false }: { file: PreviewFile; present
       .getOutline()
       .then((items) => {
         const flat: { title: string; dest: unknown; depth: number }[] = [];
-        const collect = (nodes: NonNullable<typeof items>, depth: number) => {
-          for (const node of nodes) {
-            if (flat.length >= 1000 || depth > 20) break;
-            flat.push({ title: node.title, dest: node.dest, depth });
-            collect(node.items, depth + 1);
+        const levels = [items?.values()];
+        while (levels.length) {
+          const node = levels.at(-1)?.next().value;
+          if (!node) {
+            levels.pop();
+            continue;
           }
-        };
-        if (items) collect(items, 0);
+          flat.push({ title: node.title, dest: node.dest, depth: levels.length - 1 });
+          if (node.items.length) levels.push(node.items.values());
+        }
         if (!cancelled) setOutline(flat);
       })
       .catch(() => {});
@@ -769,6 +822,7 @@ function PdfPreview({ file, presentation = false }: { file: PreviewFile; present
     setError('');
     setDoc(null);
     setOutline([]);
+    setPasswordRequest(undefined);
     setPage(1);
     currentPage.current = 1;
     if (!url) return;
@@ -789,6 +843,13 @@ function PdfPreview({ file, presentation = false }: { file: PreviewFile; present
           wasmUrl: `${import.meta.env.BASE_URL}pdfjs/wasm/`,
           iccUrl: `${import.meta.env.BASE_URL}pdfjs/iccs/`,
         });
+        task.onPassword = (submit: (password: string) => void, reason: number) => {
+          if (!cancelled)
+            setPasswordRequest({
+              submit,
+              incorrect: reason === pdf.PasswordResponses.INCORRECT_PASSWORD,
+            });
+        };
         return task.promise.then(async (document) => {
           const first = await document.getPage(1);
           const size = first.getViewport({ scale: 1.15 });
@@ -839,6 +900,22 @@ function PdfPreview({ file, presentation = false }: { file: PreviewFile; present
       />
       {error ? (
         <ErrorNotice message={error} onRetry={() => setRetry((value) => value + 1)} />
+      ) : passwordRequest ? (
+        <form
+          className="preview-message"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const password = new FormData(event.currentTarget).get('password');
+            setPasswordRequest(undefined);
+            passwordRequest.submit(String(password ?? ''));
+          }}
+        >
+          <h3>{passwordRequest.incorrect ? 'PDF 密码不正确' : '此 PDF 需要密码'}</h3>
+          <label className="search">
+            <input autoFocus required type="password" name="password" aria-label="PDF 密码" />
+          </label>
+          <button type="submit">打开 PDF</button>
+        </form>
       ) : (
         <>
           <PreviewToolbar className="content-toolbar pdf-toolbar">
@@ -893,16 +970,21 @@ function PdfPreview({ file, presentation = false }: { file: PreviewFile; present
                 ) : (
                   <>
                     {!outline.length && <p>此 PDF 没有内置目录。</p>}
-                    {outline.map((item, index) => (
+                    {outline.slice(0, visibleOutline).map((item, index) => (
                       <button
                         key={index}
-                        style={{ paddingLeft: 12 + item.depth * 12 }}
+                        style={{ paddingLeft: 12 + Math.min(item.depth, 8) * 12 }}
                         disabled={!item.dest}
                         onClick={() => void goToDestination(item.dest)}
                       >
                         {item.title}
                       </button>
                     ))}
+                    {outline.length > visibleOutline && (
+                      <button onClick={() => setVisibleOutline((count) => count + 500)}>
+                        显示更多目录（剩余 {outline.length - visibleOutline} 项）
+                      </button>
+                    )}
                   </>
                 )}
               </aside>

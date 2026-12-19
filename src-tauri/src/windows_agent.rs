@@ -339,7 +339,7 @@ fn dialog_file(folder: &Path, label: &str) -> Option<String> {
 
 unsafe fn dialog_selection(window: HWND) -> windows::core::Result<Vec<String>> {
     use windows::Win32::UI::Accessibility::*;
-    if !file_list_has_focus(window) {
+    if GetForegroundWindow() != window || !file_list_has_focus(window) {
         return Ok(Vec::new());
     }
     let ui: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)?;
@@ -347,16 +347,30 @@ unsafe fn dialog_selection(window: HWND) -> windows::core::Result<Vec<String>> {
     let focus = ui.GetFocusedElement()?;
     let selected: IUIAutomationSelectionItemPattern =
         focus.GetCurrentPatternAs(UIA_SelectionItemPatternId)?;
-    if !selected.CurrentIsSelected()?.as_bool() {
-        return Ok(Vec::new());
-    }
     let list = selected.CurrentSelectionContainer()?;
     let selection: IUIAutomationSelectionPattern =
         list.GetCurrentPatternAs(UIA_SelectionPatternId)?;
     let items = selection.GetCurrentSelection()?;
-    if items.Length()? != 1 || !ui.CompareElements(&focus, &items.GetElement(0)?)?.as_bool() {
+    let count = items.Length()?;
+    // Entering a folder can leave keyboard focus on the first row without
+    // selecting it. Space would normally select it, but our hook consumes Space.
+    let valid = match count {
+        0 => {
+            let Some(hwnd) = focused_window(window) else {
+                return Ok(Vec::new());
+            };
+            focus.CurrentControlType()? == UIA_ListItemControlTypeId
+                && ui
+                    .CompareElements(&list, &ui.ElementFromHandle(hwnd)?)?
+                    .as_bool()
+        }
+        1 => ui.CompareElements(&focus, &items.GetElement(0)?)?.as_bool(),
+        _ => false,
+    };
+    if !valid {
         return Ok(Vec::new());
     }
+    let label = focus.CurrentName()?.to_string();
     let condition = ui.CreatePropertyCondition(
         UIA_ClassNamePropertyId,
         &VARIANT::from(windows::core::BSTR::from("ToolbarWindow32")),
@@ -371,23 +385,32 @@ unsafe fn dialog_selection(window: HWND) -> windows::core::Result<Vec<String>> {
             .iter()
             .find_map(|prefix| name.strip_prefix(prefix));
         if let Some(path) = path {
-            if folder.replace(path.trim().to_owned()).is_some() {
+            if folder
+                .replace((element, name.clone(), path.trim().to_owned()))
+                .is_some()
+            {
                 return Ok(Vec::new());
             }
         }
     }
+    let Some((address, original, folder)) = folder else {
+        return Ok(Vec::new());
+    };
+    let file = dialog_file(Path::new(&folder), &label);
+    // The picker reuses its top-level HWND across navigation, even when
+    // the new folder contains a row with exactly the same display name.
     if GetForegroundWindow() != window
+        || !file_list_has_focus(window)
+        || address.CurrentName()?.to_string() != original
+        || selection.GetCurrentSelection()?.Length()? != count
+        || focus.CurrentName()?.to_string() != label
         || !ui
             .CompareElements(&focus, &ui.GetFocusedElement()?)?
             .as_bool()
     {
         return Ok(Vec::new());
     }
-    let label = focus.CurrentName()?.to_string();
-    Ok(folder
-        .and_then(|path| dialog_file(Path::new(&path), &label))
-        .into_iter()
-        .collect())
+    Ok(file.into_iter().collect())
 }
 
 unsafe fn selected_paths(foreground: HWND) -> windows::core::Result<Vec<String>> {
@@ -521,6 +544,25 @@ fn read_selection(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "set SPACEPREVIEW_TEST_PICKER to the expected path or - for no preview"]
+    fn reads_browser_picker_selection() {
+        let expected = std::env::var("SPACEPREVIEW_TEST_PICKER").unwrap();
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            let window = GetForegroundWindow();
+            assert!(browser_file_dialog(window));
+            let result = selected_paths(window);
+            CoUninitialize();
+            let paths = result.unwrap();
+            if expected == "-" {
+                assert!(paths.is_empty());
+            } else {
+                assert_eq!(paths, vec![expected]);
+            }
+        }
+    }
+
     #[test]
     fn dialog_requires_an_unambiguous_local_filename() {
         let folder =
