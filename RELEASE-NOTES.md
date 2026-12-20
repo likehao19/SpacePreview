@@ -1,16 +1,16 @@
-# SpacePreview v0.10.27
+# SpacePreview v0.10.28
 
-## Windows x64 便携版
+## 文档内的图片与影音
 
-- 新增 `SpacePreview-0.10.27-windows-x64-portable.zip`。完整解压后运行 `SpacePreview.exe`，需要系统已安装 WebView2 Runtime。
-- 便携版保留当前用户的应用设置，升级请退出程序并下载新版 ZIP 完整替换。Release 同时提供便携包的 SHA-256 校验文件。
+- 在 PPTX 中点击图片、视频或音频即可单独查看或播放。Word、Markdown 和 HTML 网页预览支持点击图片，Markdown 和 HTML 还支持播放本地影音。EPUB 可点击正文中的媒体按钮。
+- 支持滚轮缩放、拖动图片和双击切换显示比例。按 Esc 或空格返回阅读位置。PDF 和旧版 PPT 显示页面中的图片区域。
 
-## 预览改进
+## Windows 预览与安装
 
-- 修复文件夹内切换文件时旧预览堆叠的问题。复制路径和默认应用打开跟随当前选中的子文件，支持手动刷新目录，切回标签时保留已展开目录和选中文件。
-- 支持在预览中输入 PDF 密码，输错后可重试。PDF 大纲按批显示，超过 1,000 项也可继续浏览。
-- 支持使用密码预览 ZipCrypto 和 AES 加密 ZIP 条目，无需先解压到磁盘。
-- 单个文件渲染异常时可重新加载，窗口和菜单仍可使用。
+- 优化 PowerPoint 首屏显示，优先展示可用的封面和首页。连续打开文稿时短暂复用 PowerPoint，已有转换缓存的文稿可直接预览。
+- 修复浏览器上传文件时切换目录后选中项识别异常的问题，支持在 Windows 文件选择窗口中预览文件夹。
+- 去掉左侧目录点击时的位移，保留选中高亮。
+- 更新 Windows 安装向导，默认显示简体中文。便携版请下载 `SpacePreview-0.10.28-windows-x64-portable.zip`，完整解压后运行 `SpacePreview.exe`，需要 WebView2 Runtime。
 
 ## 平台与更新
 

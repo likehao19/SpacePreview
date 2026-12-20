@@ -3635,7 +3635,7 @@ dependencies = [
 
 [[package]]
 name = "space-preview"
-version = "0.10.27"
+version = "0.10.28"
 dependencies = [
  "acadrust",
  "auto-launch",
