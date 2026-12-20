@@ -3564,6 +3564,7 @@ button:disabled:hover {
   min-width: max-content;
 }
 .directory-row {
+  transition: none;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -3574,6 +3575,9 @@ button:disabled:hover {
   font-size: 12px;
   white-space: nowrap;
   text-align: left;
+}
+.directory-tree .directory-row:active {
+  transform: none;
 }
 .directory-row:hover {
   background: var(--bg);
