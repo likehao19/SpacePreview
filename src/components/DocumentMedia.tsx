@@ -1,6 +1,6 @@
 import { createContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { ChevronLeft, ChevronRight, Images, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { documentMedia, type MediaItem } from '../lib/document-media';
 import { detectKind, previewMime, type PreviewFile } from '../lib/files';
 import { localResource } from '../lib/html-resources';
@@ -14,7 +14,7 @@ async function localMedia(file: PreviewFile, relative: string) {
 type Package = Awaited<ReturnType<typeof documentMedia>>;
 export const MediaContext = createContext<{
   pack?: Package;
-  open: (item: MediaItem, items: MediaItem[]) => void;
+  open: (item: MediaItem) => void;
 }>({ open: () => {} });
 export default function DocumentMedia({
   file,
@@ -25,14 +25,12 @@ export default function DocumentMedia({
 }) {
   const root = useRef<HTMLDivElement>(null);
   const [pack, setPack] = useState<Package>();
-  const [gallery, setGallery] = useState<{ items: MediaItem[]; index: number }>();
+  const [selected, open] = useState<MediaItem>();
   const { preferences } = usePreviewPreferences();
   const limit = preferences.maxArchiveEntryMiB * 1024 * 1024;
-  const open = (item: MediaItem, items: MediaItem[]) =>
-    setGallery({ items, index: items.indexOf(item) });
   useEffect(() => {
     setPack(undefined);
-    if (!['pptx', 'docx', 'xlsx', 'epub', 'odt', 'odp', 'ods'].includes(detectKind(file.name)))
+    if (!['pptx', 'epub'].includes(detectKind(file.name)))
       return;
     const abort = new AbortController();
     void documentMedia(file, limit, abort.signal)
@@ -60,7 +58,7 @@ export default function DocumentMedia({
       const relative = localResource(el.dataset.playMedia || '');
       if (el.dataset.bookMedia && pack) {
         const item = pack.items.find((m) => m.name === el.dataset.bookMedia);
-        if (item) open(item, pack.items);
+        if (item) open(item);
       } else if (
         relative &&
         file.path &&
@@ -69,21 +67,11 @@ export default function DocumentMedia({
       ) {
         const type = previewMime(relative);
         const item: MediaItem = { name: relative, type, load: () => localMedia(file, relative) };
-        open(item, [item]);
+        open(item);
       } else if (el.tagName === 'IMG') {
-        const scope =
-          el.closest('.document-paper') ??
-          (el.ownerDocument === document ? container : el.ownerDocument.body);
-        const images = Array.from(
-          scope.querySelectorAll<HTMLImageElement>('img[src], img[data-local-image]'),
-        ).filter(
-          (img) =>
-            !img.hidden &&
-            (el.ownerDocument !== document || img.closest('.document-paper') || img === el),
-        );
-        const index = images.indexOf(el as HTMLImageElement);
-        if (index < 0) return;
-        const items = images.map((img) => ({
+        const img = el as HTMLImageElement;
+        if (!img.src && !img.dataset.localImage) return;
+        open({
           name: img.alt || '图片',
           type: 'image',
           load: async () => {
@@ -97,8 +85,7 @@ export default function DocumentMedia({
               throw new Error('图片不可用');
             return localMedia(file, path);
           },
-        }));
-        open(items[index], items);
+        });
       } else return;
       e.preventDefault();
       e.stopPropagation();
@@ -122,36 +109,13 @@ export default function DocumentMedia({
       <div ref={root} style={{ display: 'contents' }}>
         {children}
       </div>
-      {pack && (
-        <button
-          className="document-media-button"
-          title="查看文档内的图片、音频和视频"
-          onClick={() => open(pack.items[0], pack.items)}
-        >
-          <Images size={16} />
-          文档媒体 · {pack.items.length}
-        </button>
-      )}
-      {gallery && <MediaDialog {...gallery} close={() => setGallery(undefined)} />}
+      {selected && <MediaDialog item={selected} close={() => open(undefined)} />}
     </MediaContext.Provider>
   );
 }
 
-function MediaDialog({
-  items,
-  index,
-  close,
-}: {
-  items: MediaItem[];
-  index: number;
-  close: () => void;
-}) {
+function MediaDialog({ item, close }: { item: MediaItem; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [current, setCurrent] = useState(index);
-  const move = (delta: number) => {
-    dialog.current?.focus();
-    setCurrent((i) => (i + delta + items.length) % items.length);
-  };
   useEffect(() => {
     const el = dialog.current!;
     el.showModal();
@@ -174,29 +138,13 @@ function MediaDialog({
         if (e.key === 'Escape' || e.code === 'Space') {
           e.preventDefault();
           if (!e.repeat) close();
-        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-          e.preventDefault();
-          move(e.key === 'ArrowLeft' ? -1 : 1);
         }
       }}
     >
-      <div className="media-caption">
-        {current + 1} / {items.length}　{items[current].name.split('/').pop()}
-      </div>
       <button aria-label="关闭媒体" onClick={close}>
         <X />
       </button>
-      {items.length > 1 && (
-        <>
-          <button aria-label="上一个媒体" onClick={() => move(-1)}>
-            <ChevronLeft />
-          </button>
-          <button aria-label="下一个媒体" onClick={() => move(1)}>
-            <ChevronRight />
-          </button>
-        </>
-      )}
-      <MediaContent key={current} item={items[current]} />
+      <MediaContent item={item} />
     </dialog>
   );
 }

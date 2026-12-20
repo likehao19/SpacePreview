@@ -120,16 +120,8 @@ export default function PdfPage({
           y = (e.clientY - rect.top) / rect.height;
         const hit = ({ x: left, y: top, width, height }: MediaBox) =>
           x >= left && x <= left + width && y >= top && y <= top + height;
-        const shape = shapes.slice().reverse().find(hit);
-        if (shape && pack) open(shape.item, pack.items);
-        else {
-          const picture = pictures.slice().reverse().find(hit);
-          if (picture)
-            open(
-              picture.item,
-              pictures.map((p) => p.item),
-            );
-        }
+        const media = shapes.slice().reverse().find(hit) ?? pictures.slice().reverse().find(hit);
+        if (media) open(media.item);
       }}
       style={{ width: size.width * zoom, height: size.height * zoom }}
     >
