@@ -501,19 +501,23 @@ fn html_resource_path(source: &Path, relative: &str) -> Result<PathBuf, String> 
     if Path::new(relative).is_absolute() || !path.starts_with(root) {
         return Err("资源必须位于 HTML 所在目录内".into());
     }
+    html_resource_limit(&path)?;
+    Ok(path)
+}
+
+fn html_resource_limit(path: &Path) -> Result<usize, String> {
     let extension = path
         .extension()
         .and_then(|v| v.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if ![
-        "css", "png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "woff", "woff2", "ttf", "otf",
-    ]
-    .contains(&extension.as_str())
-    {
-        return Err("不支持此资源类型".into());
+    match extension.as_str() {
+        "mp4" | "webm" | "mov" | "m4v" | "ogv" | "mp3" | "wav" | "ogg" | "flac" | "aac"
+        | "m4a" => Ok(MAX_READ),
+        "css" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "woff" | "woff2"
+        | "ttf" | "otf" => Ok(8 * 1024 * 1024),
+        _ => Err("不支持此资源类型".into()),
     }
-    Ok(path)
 }
 
 #[tauri::command]
@@ -525,11 +529,12 @@ async fn read_html_resource(
     let source = authorized(&path, &state)?;
     let bytes = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>, String> {
         let resource = html_resource_path(&source, &relative)?;
-        let bytes = read_bounded(&resource, 8 * 1024 * 1024 + 1)?;
-        if bytes.len() > 8 * 1024 * 1024 {
-            return Err("资源超过 8 MB 上限".into());
+        let limit = html_resource_limit(&resource)?;
+        let size = resource.metadata().map_err(|e| e.to_string())?.len();
+        if size > limit as u64 {
+            return Err(format!("资源超过 {} MB 上限", limit / 1024 / 1024));
         }
-        Ok(bytes)
+        read_bounded(&resource, limit)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -1015,6 +1020,7 @@ mod tests {
         fs::create_dir_all(root.join("css")).unwrap();
         fs::write(root.join("index.html"), b"html").unwrap();
         fs::write(root.join("css/main.css"), b"body{}").unwrap();
+        fs::write(root.join("clip.MP4"), b"media").unwrap();
         fs::write(root.join("private.txt"), b"secret").unwrap();
         let root = fs::canonicalize(root).unwrap();
         let source = root.join("index.html");
@@ -1022,6 +1028,9 @@ mod tests {
             html_resource_path(&source, "css/main.css").unwrap(),
             root.join("css/main.css")
         );
+        let clip = html_resource_path(&source, "clip.MP4").unwrap();
+        assert_eq!(html_resource_limit(&clip).unwrap(), MAX_READ);
+        assert_eq!(html_resource_limit(Path::new("cover.jpg")).unwrap(), 8 * 1024 * 1024);
         assert!(html_resource_path(&source, "private.txt").is_err());
         assert!(html_resource_path(&source, source.to_str().unwrap()).is_err());
         #[cfg(unix)]

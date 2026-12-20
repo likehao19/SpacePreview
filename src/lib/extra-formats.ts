@@ -1,3 +1,4 @@
+import { localResource } from './html-resources';
 import { XMLParser } from 'fast-xml-parser';
 import { strFromU8 } from 'fflate';
 import { decodeText, extension } from './files';
@@ -95,13 +96,20 @@ function text(n: Node): string {
 }
 const escape = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-function prose(nodes: Node[]): string {
+function prose(nodes: Node[], chapter?: string): string {
   return nodes
     .map((n) => {
       const name = tag(n);
       if (['script', 'style', 'head', 'svg', 'math', 'iframe', 'object'].includes(name)) return '';
       if (name === '#text') return escape(text(n));
-      const content = prose(kids(n));
+      if (chapter && ['img', 'video', 'audio'].includes(name)) {
+        const source = find(kids(n), 'source')[0];
+        const path = localResource(attr(n, 'src') || (source && attr(source, 'src')), chapter);
+        if (!path) return '';
+        const label = name === 'img' ? '查看图片' : name === 'video' ? '播放视频' : '播放音频';
+        return `<button type="button" data-book-media="${escape(path)}">${label} · ${escape(attr(n, 'alt') || path.split('/').pop()!)}</button>`;
+      }
+      const content = prose(kids(n), chapter);
       if (name === 'h') return `<h2>${content}</h2>`;
       if (name === 'table-row') return `<tr>${content}</tr>`;
       if (name === 'table-cell') return `<td>${content}</td>`;
@@ -271,7 +279,7 @@ export function readEpub(bytes: Uint8Array, selected?: number): WorkerResult {
       if (!body) throw new Error('EPUB 章节不可读，可能加密或已损坏。');
       const heading =
         find(kids(body), 'h1')[0] || find(kids(body), 'h2')[0] || find(nodes, 'title')[0];
-      return { title: heading ? text(heading) : `第 ${i + 1} 章`, html: prose(kids(body)) };
+      return { title: heading ? text(heading) : `第 ${i + 1} 章`, html: prose(kids(body), path) };
     }),
   };
 }

@@ -162,12 +162,14 @@ function epub(href = 'one.xhtml') {
     'Book/one.xhtml': strToU8(
       '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd"><html><body><h1>第一章</h1><p>前<strong>中</strong>后</p><script>alert(1)</script><img src="https://example.com/tracker"/></body></html>',
     ),
-    'Book/two.xhtml': strToU8('<html><body><h1>第二章</h1><p>文字</p></body></html>'),
+    'Book/two.xhtml': strToU8('<html><body><h1>第二章</h1><p>文字</p><img src="images/photo.jpg"/><video><source src="../film.mp4"/></video></body></html>'),
   });
 }
 it('reads EPUB in spine order and excludes scripts and external resources', () => {
   const result = readEpub(epub());
   expect(result.chapters?.map((c) => c.title)).toEqual(['第二章', '第一章']);
+  expect(result.chapters?.[0].html).toContain('data-book-media="Book/images/photo.jpg"');
+  expect(result.chapters?.[0].html).toContain('data-book-media="film.mp4"');
   expect(result.chapters?.[1].html).toContain('前<strong>中</strong>后');
   expect(result.chapters?.[1].html).not.toMatch(/alert|tracker|script|img/);
   expect(() => readEpub(epub('https://example.com/book'))).toThrow('路径');

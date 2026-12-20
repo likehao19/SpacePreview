@@ -59,6 +59,7 @@ import type { WorkerRequest } from '../lib/worker-types';
 import OfficePreview from './OfficePreview';
 import DocumentReader, { ReadingLayout } from './DocumentReader';
 import WordPreview from './WordPreview';
+import DocumentMedia from './DocumentMedia';
 import PdfPage from './PdfPage';
 import OfdPage, { OFD_PX_PER_MM } from './OfdPage';
 import type { OfdDocument } from '../lib/ofd';
@@ -90,7 +91,44 @@ function useFileUrl(file: PreviewFile) {
   return url;
 }
 
-export default function Preview({
+export default function Preview(props: Parameters<typeof PreviewBody>[0]) {
+  const { file, mode } = props;
+  const { preferences } = usePreviewPreferences();
+  const body = <PreviewBody {...props} />;
+  if (
+    mode !== 'auto' ||
+    file.directory ||
+    file.size > preferences.maxPreviewMiB * MiB ||
+    ![
+      'docx',
+      'legacy-doc',
+      'rtf',
+      'html',
+      'markdown',
+      'epub',
+      'pdf',
+      'pptx',
+      'legacy-ppt',
+      'xlsx',
+      'ods',
+      'odp',
+      'odt',
+      'notebook',
+      'asciidoc',
+      'web-archive',
+      'mail',
+      'fb2',
+    ].includes(detectKind(file.name))
+  )
+    return body;
+  return (
+    <DocumentMedia key={file.id} file={file}>
+      {body}
+    </DocumentMedia>
+  );
+}
+
+function PreviewBody({
   file,
   mode,
   onOpen,

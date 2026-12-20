@@ -688,7 +688,10 @@ export default function App() {
   }, [settings.closeOnBlur, settingsOpen, file, closePreview, preferences.tabs]);
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
+      if (
+        event.defaultPrevented ||
+        (event.target instanceof Element && event.target.closest('.document-media-dialog'))
+      ) return;
       if (recording) {
         event.preventDefault();
         event.stopPropagation();

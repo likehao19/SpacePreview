@@ -1,4 +1,5 @@
 import { usePreviewLoading } from './PreviewLoading';
+import { replaceMediaTags } from '../lib/document-media';
 import { invoke } from '@tauri-apps/api/core';
 import { htmlResources } from '../lib/html-resources';
 import PreviewToolbar from './PreviewToolbar';
@@ -76,11 +77,10 @@ export default function HtmlPreview({ file }: { file: PreviewFile }) {
           'base',
           'meta',
           'form',
-          'audio',
-          'video',
         ],
       });
       const doc = new DOMParser().parseFromString(safe, 'text/html');
+      replaceMediaTags(doc);
       for (const node of doc.querySelectorAll('link')) {
         const style = doc.createElement('style');
         if (node.rel === 'stylesheet')
@@ -103,7 +103,7 @@ export default function HtmlPreview({ file }: { file: PreviewFile }) {
       controller.signal.throwIfAborted();
       doc.querySelectorAll('[srcset]').forEach((node) => node.removeAttribute('srcset'));
       doc.querySelectorAll<HTMLInputElement>('input,textarea,select,button').forEach((node) => {
-        node.disabled = true;
+        if (!node.hasAttribute('data-play-media')) node.disabled = true;
       });
       doc
         .querySelectorAll('[contenteditable]')
@@ -115,7 +115,7 @@ export default function HtmlPreview({ file }: { file: PreviewFile }) {
       doc.head.prepend(policy);
       const scrollStyle = doc.createElement('style');
       scrollStyle.textContent =
-        'html,*{scrollbar-width:auto;scrollbar-color:#9aa3b2 transparent}@supports selector(::-webkit-scrollbar){html,*{scrollbar-width:auto;scrollbar-color:auto}}::-webkit-scrollbar{width:8px!important;height:8px!important}::-webkit-scrollbar-thumb{min-height:32px;min-width:32px;background:#9aa3b2!important;border:0!important;background-clip:padding-box!important;border-radius:8px!important}::-webkit-scrollbar-thumb:hover,::-webkit-scrollbar-thumb:active{background:#6b778c!important}::-webkit-scrollbar-track{background:transparent!important}';
+        'img{cursor:zoom-in}button[data-play-media]{cursor:pointer;padding:8px 14px;margin:6px;border-radius:6px;border:1px solid #8baadb;color:#164e95;background:#eef6ff}html,*{scrollbar-width:auto;scrollbar-color:#9aa3b2 transparent}@supports selector(::-webkit-scrollbar){html,*{scrollbar-width:auto;scrollbar-color:auto}}::-webkit-scrollbar{width:8px!important;height:8px!important}::-webkit-scrollbar-thumb{min-height:32px;min-width:32px;background:#9aa3b2!important;border:0!important;background-clip:padding-box!important;border-radius:8px!important}::-webkit-scrollbar-thumb:hover,::-webkit-scrollbar-thumb:active{background:#6b778c!important}::-webkit-scrollbar-track{background:transparent!important}';
       doc.head.append(scrollStyle);
       if (active) {
         scrollPosition.current =

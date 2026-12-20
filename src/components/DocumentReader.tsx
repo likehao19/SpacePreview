@@ -1,3 +1,4 @@
+import { replaceMediaTags } from '../lib/document-media';
 import { invoke } from '@tauri-apps/api/core';
 import { localResource } from '../lib/html-resources';
 import PreviewToolbar from './PreviewToolbar';
@@ -219,8 +220,7 @@ export default function DocumentReader({
         'object',
         'embed',
         'form',
-        'video',
-        'audio',
+        ...(remoteImages ? [] : ['video', 'audio']),
         'link',
         'meta',
         'base',
@@ -228,6 +228,7 @@ export default function DocumentReader({
       FORBID_ATTR: ['style', 'srcset'],
     });
     const parsed = new DOMParser().parseFromString(safe, 'text/html');
+    if (remoteImages) replaceMediaTags(parsed);
     // Markdown can reference public images. Other document readers retain embedded images.
     parsed.querySelectorAll('img').forEach((img) => {
       const source = img.getAttribute('src') || '';
