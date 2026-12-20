@@ -308,6 +308,26 @@ unsafe fn paths_from_browser(
     Ok(paths)
 }
 
+// The address bar uses shell names for known folders, including redirected desktops.
+fn picker_folder(address: &str) -> Option<std::path::PathBuf> {
+    use windows::Win32::UI::Shell::*;
+    let id = match address {
+        "桌面" | "Desktop" => FOLDERID_Desktop,
+        "下载" | "下載" | "Downloads" => FOLDERID_Downloads,
+        "文档" | "文件" | "Documents" => FOLDERID_Documents,
+        "图片" | "圖片" | "Pictures" => FOLDERID_Pictures,
+        "音乐" | "音樂" | "Music" => FOLDERID_Music,
+        "视频" | "影片" | "Videos" => FOLDERID_Videos,
+        _ => return Some(address.into()),
+    };
+    unsafe {
+        let raw = SHGetKnownFolderPath(&id, KF_FLAG_DEFAULT, None).ok()?;
+        let path = raw.to_string().ok();
+        CoTaskMemFree(Some(raw.0.cast()));
+        path.map(Into::into)
+    }
+}
+
 // Resolve a visible filename only if it uniquely identifies an entry. Explorer can hide
 // extensions, so a displayed name may match either the complete name or a stem.
 fn dialog_file(folder: &Path, label: &str) -> Option<String> {
@@ -324,8 +344,8 @@ fn dialog_file(folder: &Path, label: &str) -> Option<String> {
     for entry in entries.by_ref().take(10_000) {
         let path = entry.ok()?.path();
         let matches = |name: Option<&std::ffi::OsStr>| name.is_some_and(|name| name == label);
-        if matches(path.file_name()) || matches(path.file_stem()) {
-            if found.is_some() || !path.is_file() {
+        if matches(path.file_name()) || (matches(path.file_stem()) && path.is_file()) {
+            if found.is_some() || !(path.is_file() || path.is_dir()) {
                 return None;
             }
             found = path.to_str().map(str::to_owned);
@@ -345,32 +365,46 @@ unsafe fn dialog_selection(window: HWND) -> windows::core::Result<Vec<String>> {
     let ui: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)?;
     let root = ui.ElementFromHandle(window)?;
     let focus = ui.GetFocusedElement()?;
-    let selected: IUIAutomationSelectionItemPattern =
-        focus.GetCurrentPatternAs(UIA_SelectionItemPatternId)?;
-    let list = selected.CurrentSelectionContainer()?;
+    // Focus can be on a cell inside the row, or on the list after navigation.
+    let walker = ui.ControlViewWalker()?;
+    let mut row = focus.clone();
+    for _ in 0..5 {
+        let kind = row.CurrentControlType()?;
+        if kind == UIA_ListItemControlTypeId || kind == UIA_ListControlTypeId {
+            break;
+        }
+        if ui.CompareElements(&row, &root)?.as_bool() {
+            return Ok(Vec::new());
+        }
+        row = walker.GetParentElement(&row)?;
+    }
+    let kind = row.CurrentControlType()?;
+    let list = if kind == UIA_ListItemControlTypeId {
+        let item: IUIAutomationSelectionItemPattern =
+            row.GetCurrentPatternAs(UIA_SelectionItemPatternId)?;
+        item.CurrentSelectionContainer()?
+    } else if kind == UIA_ListControlTypeId {
+        row.clone()
+    } else {
+        return Ok(Vec::new());
+    };
     let selection: IUIAutomationSelectionPattern =
         list.GetCurrentPatternAs(UIA_SelectionPatternId)?;
     let items = selection.GetCurrentSelection()?;
     let count = items.Length()?;
-    // Entering a folder can leave keyboard focus on the first row without
-    // selecting it. Space would normally select it, but our hook consumes Space.
-    let valid = match count {
-        0 => {
-            let Some(hwnd) = focused_window(window) else {
+    let target = match count {
+        0 if kind == UIA_ListItemControlTypeId => row,
+        1 => {
+            let selected = items.GetElement(0)?;
+            if kind == UIA_ListItemControlTypeId && !ui.CompareElements(&row, &selected)?.as_bool()
+            {
                 return Ok(Vec::new());
-            };
-            focus.CurrentControlType()? == UIA_ListItemControlTypeId
-                && ui
-                    .CompareElements(&list, &ui.ElementFromHandle(hwnd)?)?
-                    .as_bool()
+            }
+            selected
         }
-        1 => ui.CompareElements(&focus, &items.GetElement(0)?)?.as_bool(),
-        _ => false,
+        _ => return Ok(Vec::new()),
     };
-    if !valid {
-        return Ok(Vec::new());
-    }
-    let label = focus.CurrentName()?.to_string();
+    let label = target.CurrentName()?.to_string();
     let condition = ui.CreatePropertyCondition(
         UIA_ClassNamePropertyId,
         &VARIANT::from(windows::core::BSTR::from("ToolbarWindow32")),
@@ -380,8 +414,11 @@ unsafe fn dialog_selection(window: HWND) -> windows::core::Result<Vec<String>> {
     for index in 0..elements.Length()?.min(2048) {
         let element = elements.GetElement(index)?;
         let name = element.CurrentName()?.to_string();
-        // Only accept address toolbars reporting an explicit local directory.
-        let path = ["Address:", "地址:", "地址："]
+        // Ignore unrelated toolbars and hidden address bars from the previous view.
+        if element.CurrentIsOffscreen()?.as_bool() {
+            continue;
+        }
+        let path = ["Address:", "地址:", "地址：", "位址:", "位址："]
             .iter()
             .find_map(|prefix| name.strip_prefix(prefix));
         if let Some(path) = path {
@@ -396,14 +433,19 @@ unsafe fn dialog_selection(window: HWND) -> windows::core::Result<Vec<String>> {
     let Some((address, original, folder)) = folder else {
         return Ok(Vec::new());
     };
-    let file = dialog_file(Path::new(&folder), &label);
+    let file = picker_folder(&folder).and_then(|path| dialog_file(&path, &label));
+    let current = selection.GetCurrentSelection()?;
     // The picker reuses its top-level HWND across navigation, even when
     // the new folder contains a row with exactly the same display name.
     if GetForegroundWindow() != window
         || !file_list_has_focus(window)
         || address.CurrentName()?.to_string() != original
-        || selection.GetCurrentSelection()?.Length()? != count
-        || focus.CurrentName()?.to_string() != label
+        || current.Length()? != count
+        || (count == 1
+            && !ui
+                .CompareElements(&target, &current.GetElement(0)?)?
+                .as_bool())
+        || target.CurrentName()?.to_string() != label
         || !ui
             .CompareElements(&focus, &ui.GetFocusedElement()?)?
             .as_bool()
@@ -500,7 +542,7 @@ pub fn start(app: AppHandle) {
                 result => {
                     let message = match result {
                         Err(error) => format!("{}", error.message()),
-                        _ => "没有读取到普通文件，请选中文件后再按 Space。".into(),
+                        _ => "没有读取到文件或文件夹，请选中项目后再按 Space。".into(),
                     };
                     crate::diagnostics::record(format!("selection unavailable: {message}"));
                 }
@@ -585,6 +627,29 @@ mod tests {
         std::fs::remove_file(first).unwrap();
         std::fs::remove_file(second).unwrap();
         std::fs::remove_dir(folder).unwrap();
+    }
+
+    #[test]
+    fn picker_resolves_folders_and_same_names_after_navigation() {
+        let root = std::env::temp_dir().join(format!("spacepreview-nav-{}", std::process::id()));
+        let sub = root.join("项目.v2");
+        std::fs::create_dir_all(&sub).unwrap();
+        assert_eq!(dialog_file(&root, "项目.v2").as_deref(), sub.to_str());
+        assert!(dialog_file(&root, "项目").is_none());
+        for dir in [&root, &sub] {
+            std::fs::write(dir.join("Alpha.txt"), b"demo").unwrap();
+        }
+        for dir in [&root, &sub, &root] {
+            assert_eq!(
+                dialog_file(dir, "Alpha").as_deref(),
+                dir.join("Alpha.txt").to_str()
+            );
+        }
+        assert!(picker_folder("桌面").unwrap().is_absolute());
+        for dir in [&sub, &root] {
+            std::fs::remove_file(dir.join("Alpha.txt")).unwrap();
+            std::fs::remove_dir(dir).unwrap();
+        }
     }
 
     use super::*;
