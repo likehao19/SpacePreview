@@ -15,9 +15,11 @@ restore:
 done:
 FunctionEnd
 
-; /S skips GUI initialization. Tauri has already set the output path here.
+; Recheck unattended updates at the write boundary. /S skips GUI initialization.
 !macro NSIS_HOOK_PREINSTALL
-  IfSilent 0 +3
-  Call RestoreLegacyLocation
-  SetOutPath "$INSTDIR"
+  ${If} $UpdateMode = 1
+  ${OrIf} ${Silent}
+    Call RestoreLegacyLocation
+    SetOutPath "$INSTDIR"
+  ${EndIf}
 !macroend

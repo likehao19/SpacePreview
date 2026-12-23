@@ -110,15 +110,24 @@ jobs:
           $setup = (Get-Item release-assets/*-setup.exe).FullName
           $old = Join-Path $env:RUNNER_TEMP 'Legacy SpacePreview'
           $new = Join-Path $env:RUNNER_TEMP 'Current SpacePreview'
+          $binary = Get-Item 'src-tauri/target/x86_64-pc-windows-msvc/release/space-preview.exe'
+          $installedHash = $null
           foreach ($case in @(@('spacepreview', $old), @('likehao19', $new))) {
             $publisher, $dir = $case
             New-Item -ItemType Directory -Path $dir | Out-Null
             $exe = Join-Path $dir 'space-preview.exe'
             Set-Content -Path $exe -Value 'previous version'
-            Set-Item -Path (New-Item "HKCU:\Software\$publisher\SpacePreview" -Force).PSPath -Value $dir
+            [Microsoft.Win32.Registry]::SetValue("HKEY_CURRENT_USER\Software\$publisher\SpacePreview", '', $dir)
             $process = Start-Process -FilePath $setup -ArgumentList '/P','/UPDATE','/NS' -PassThru
             if (!$process.WaitForExit(120000) -or $process.ExitCode -ne 0) { throw 'Update failed' }
-            if ((Get-FileHash $exe).Hash -ne (Get-FileHash 'src-tauri/target/x86_64-pc-windows-msvc/release/space-preview.exe').Hash) { throw "Wrong destination: $dir" }
+            $registered = [Microsoft.Win32.Registry]::GetValue('HKEY_CURRENT_USER\Software\likehao19\SpacePreview', '', '')
+            Write-Host "Expected $dir, registered $registered, installed $((Get-Item $exe).Length) bytes"
+            if ($registered -ne $dir -or (Get-Item $exe).Length -ne $binary.Length) { throw "Wrong destination: $dir" }
+            # Tauri patches the NSIS bundle marker and restores the original build binary.
+            # Compare the two installed copies, not the unpatched build output.
+            $hash = (Get-FileHash $exe).Hash
+            if ($installedHash -and $hash -ne $installedHash) { throw 'Installed executables differ' }
+            $installedHash = $hash
             if (Test-Path "$env:LOCALAPPDATA\SpacePreview\space-preview.exe") { throw 'Unexpected default install' }
           }
       - name: Check Linux desktop startup
