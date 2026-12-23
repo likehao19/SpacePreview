@@ -49,6 +49,7 @@
         "languages": ["SimpChinese"],
         "displayLanguageSelector": false,
         "installMode": "currentUser",
+        "installerHooks": "installer/restore-location.nsh",
         "installerIcon": "icons/icon.ico",
         "uninstallerIcon": "icons/icon.ico",
         "headerImage": "installer/header.bmp",

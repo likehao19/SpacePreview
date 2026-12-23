@@ -5,6 +5,10 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
+      replace_latest:
+        description: Rebuild the existing latest release from main without moving its tag
+        type: boolean
+        default: false
       mirror_tag:
         description: Resync an already published release to the official download server
         required: false
@@ -55,6 +59,8 @@ jobs:
           node-version: 22
           cache: npm
       - name: Check release version
+        env:
+          REPLACE_LATEST: ${{ inputs.replace_latest }}
         run: node scripts/check-release-version.mjs
       - name: Test official release synchronization
         if: runner.os == 'Linux'
@@ -96,6 +102,25 @@ jobs:
         run: npm run tauri -- build --ci --config src-tauri/tauri.updater.conf.json --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} -- --locked
       - name: Verify and collect installer
         run: node scripts/package-release.mjs ${{ matrix.target }} ${{ matrix.platform }}
+      - name: Check Windows update preserves custom install directory
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = (Get-Item release-assets/*-setup.exe).FullName
+          $old = Join-Path $env:RUNNER_TEMP 'Legacy SpacePreview'
+          $new = Join-Path $env:RUNNER_TEMP 'Current SpacePreview'
+          foreach ($case in @(@('spacepreview', $old), @('likehao19', $new))) {
+            $publisher, $dir = $case
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            $exe = Join-Path $dir 'space-preview.exe'
+            Set-Content -Path $exe -Value 'previous version'
+            Set-Item -Path (New-Item "HKCU:\Software\$publisher\SpacePreview" -Force).PSPath -Value $dir
+            $process = Start-Process -FilePath $setup -ArgumentList '/P','/UPDATE','/NS' -PassThru
+            if (!$process.WaitForExit(120000) -or $process.ExitCode -ne 0) { throw 'Update failed' }
+            if ((Get-FileHash $exe).Hash -ne (Get-FileHash 'src-tauri/target/x86_64-pc-windows-msvc/release/space-preview.exe').Hash) { throw "Wrong destination: $dir" }
+            if (Test-Path "$env:LOCALAPPDATA\SpacePreview\space-preview.exe") { throw 'Unexpected default install' }
+          }
       - name: Check Linux desktop startup
         if: runner.os == 'Linux'
         shell: bash
@@ -128,16 +153,24 @@ jobs:
           path: release-assets
           merge-multiple: true
       - name: Generate complete update manifest
+        env:
+          REPLACE_LATEST: ${{ inputs.replace_latest }}
         run: node scripts/updater-manifest.mjs
       - name: Publish release
         env:
+          REPLACE_LATEST: ${{ inputs.replace_latest }}
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           VERSION=$(node -p "require('./package.json').version")
           TAG="v$VERSION"
-          test "$GITHUB_REF_NAME" = "$TAG"
+          if [[ "$REPLACE_LATEST" == true ]]; then
+            test "$GITHUB_REF" = refs/heads/main
+            test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$TAG"
+          else
+            test "$GITHUB_REF" = "refs/tags/$TAG"
+          fi
           test -f "release-assets/SpacePreview-$VERSION-windows-x64-setup.exe"
           test -s "release-assets/SpacePreview-$VERSION-windows-x64-portable.zip"
           test -f "release-assets/SpacePreview-$VERSION-macos-x64.dmg"
@@ -147,12 +180,22 @@ jobs:
           test -f "release-assets/latest.json"
           (cd release-assets && sha256sum *.exe *.dmg *.deb *.AppImage *.tar.gz *.sig latest.json > SHA256SUMS.txt)
           (cd release-assets && sha256sum "SpacePreview-$VERSION-windows-x64-portable.zip" > "SpacePreview-$VERSION-windows-x64-portable.zip.sha256")
+          if [[ "$REPLACE_LATEST" == true ]]; then
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir previous
+            diff <(ls -1 previous) <(ls -1 release-assets)
+            trap 'gh release upload "$TAG" previous/* --repo "$GITHUB_REPOSITORY" --clobber' ERR
+            gh release upload "$TAG" release-assets/SpacePreview-* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$TAG" release-assets/{SHA256SUMS.txt,latest.json} --repo "$GITHUB_REPOSITORY" --clobber
+            trap - ERR
+            exit 0
+          fi
           if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "SpacePreview $TAG" --notes-file RELEASE-NOTES.md
           fi
           gh release upload "$TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest --notes-file RELEASE-NOTES.md
       - name: Upload complete release to official server
+        if: ${{ !inputs.replace_latest }}
         timeout-minutes: 35
         env:
           GH_TOKEN: ${{ github.token }}

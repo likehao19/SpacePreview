@@ -44,6 +44,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     process.env.GITHUB_REPOSITORY || 'likehao19/SpacePreview',
     fs.readFileSync('RELEASE-NOTES.md', 'utf8'),
   );
+  // The official mirror treats published version directories as immutable.
+  if (process.env.REPLACE_LATEST === 'true') {
+    for (const item of Object.values(manifest.platforms)) {
+      item.url = `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/v${version}/${path.basename(item.url)}`;
+    }
+  }
   fs.writeFileSync('release-assets/latest.json', JSON.stringify(manifest, null, 2) + '\n');
   console.log(`Update manifest verified for ${Object.keys(manifest.platforms).join(', ')}`);
 }
