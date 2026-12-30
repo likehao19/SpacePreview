@@ -15,7 +15,7 @@ export interface PreviewTabs {
   active: string | null;
 }
 export function tabIdentity(file: PreviewFile): string {
-  return file.path ?? (file.blob ? `${file.name}:${file.size}:${file.modified}` : file.id);
+  return file.path ?? file.id;
 }
 export function openPreviewTabs(
   current: PreviewTabs,
