@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { closePreviewTab, openPreviewTabs, type PreviewTabs } from './preview-tabs';
-import type { PreviewFile } from './files';
+import { fromBrowser, type PreviewFile } from './files';
 
 const file = (name: string, modified = 1): PreviewFile => ({
   id: name,
@@ -61,5 +61,21 @@ describe('preview tab sessions', () => {
     expect(next.tabs).toHaveLength(1);
     expect(next.tabs[0].file.modified).toBe(2);
     expect(next.tabs[0].views).not.toBe(a.tabs[0].views);
+  });
+  it('keeps distinct browser files separate even when name, size and modified time match', async () => {
+    const firstFile = fromBrowser(
+      new File(['AAAA'], 'note.txt', { type: 'text/plain', lastModified: 1700000000000 }),
+    );
+    const secondFile = fromBrowser(
+      new File(['BBBB'], 'note.txt', { type: 'text/plain', lastModified: 1700000000000 }),
+    );
+    const first = openPreviewTabs(empty(), [firstFile], 'auto', true);
+    const next = openPreviewTabs(first, [secondFile], 'auto', true);
+    const active = next.tabs.find((tab) => tab.id === next.active)!;
+    expect(next.tabs).toHaveLength(2);
+    expect(await active.file.blob!.text()).toBe('BBBB');
+    const reopened = openPreviewTabs(next, [firstFile], 'auto', true);
+    expect(reopened.tabs).toHaveLength(2);
+    expect(reopened.active).toBe(first.active);
   });
 });
